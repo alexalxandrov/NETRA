@@ -582,6 +582,14 @@ class MainWindow(QMainWindow):
             self.metric_devices.set_value(f"{counts['devices']:,}")
             self.metric_networks.set_value("—")
             self.metric_events.set_value(f"{counts['events']:,}")
+        if hasattr(self, "overview_table"):
+            self.overview_table.setRowCount(0)
+            for event in self.store.events(100):
+                row = self.overview_table.rowCount()
+                self.overview_table.insertRow(row)
+                values = [event["ts"], event["kind"], event["severity"], event["summary"]]
+                for column, value in enumerate(values):
+                    self.overview_table.setItem(row, column, QTableWidgetItem(str(value or "")))
 
     def _load_devices(self):
         if not hasattr(self, "devices_table"):
@@ -634,6 +642,7 @@ class MainWindow(QMainWindow):
             if not path:
                 return
             manifest = []
+            self.store.checkpoint()
             with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 for source in [Path(self.store.path), self.log_path]:
                     if source.exists():
@@ -651,7 +660,8 @@ class MainWindow(QMainWindow):
         if not path:
             return
         data = {"profile": profile, "exported_at": time.time(), "counts": self.store.counts(),
-                "devices": [dict(r) for r in self.store.devices()]}
+                "devices": [dict(r) for r in self.store.devices()],
+                "events": [dict(r) for r in self.store.events(10000)]}
         if profile == "STANDARD":
             data["packets"] = [dict(r) for r in self.store.recent_packets(100000)]
         Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
