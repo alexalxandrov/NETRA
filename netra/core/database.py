@@ -87,3 +87,11 @@ class Store:
     def devices(self):
         with self.connect() as db:
             return db.execute("SELECT * FROM devices ORDER BY last_seen DESC").fetchall()
+
+    def events(self, limit: int = 100):
+        with self.connect() as db:
+            return db.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    def checkpoint(self):
+        with self.connect() as db:
+            db.execute("PRAGMA wal_checkpoint(FULL)")
