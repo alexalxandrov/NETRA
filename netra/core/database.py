@@ -38,7 +38,7 @@ class Store:
             );
             CREATE TABLE IF NOT EXISTS devices (
                 id INTEGER PRIMARY KEY, address TEXT NOT NULL UNIQUE,
-                mac TEXT, hostname TEXT, vendor TEXT, first_seen TEXT NOT NULL,
+                mac TEXT, hostname TEXT, vendor TEXT, os_guess TEXT, first_seen TEXT NOT NULL,
                 last_seen TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'passive'
             );
             CREATE TABLE IF NOT EXISTS packets (
@@ -53,6 +53,19 @@ class Store:
                 packets INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(src,dst,protocol,src_port,dst_port)
             );
+            CREATE TABLE IF NOT EXISTS services (
+                id INTEGER PRIMARY KEY, address TEXT NOT NULL, protocol TEXT NOT NULL,
+                port INTEGER NOT NULL, state TEXT NOT NULL, name TEXT, product TEXT,
+                version TEXT, extra TEXT, tunnel TEXT, first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'nmap',
+                UNIQUE(address,protocol,port)
+            );
+            CREATE TABLE IF NOT EXISTS scan_runs (
+                id INTEGER PRIMARY KEY, target TEXT NOT NULL, kind TEXT NOT NULL,
+                started_at TEXT NOT NULL, completed_at TEXT NOT NULL,
+                exit_code INTEGER NOT NULL, hosts_up INTEGER NOT NULL DEFAULT 0,
+                services_found INTEGER NOT NULL DEFAULT 0
+            );
             CREATE INDEX IF NOT EXISTS idx_packets_ts ON packets(ts);
             CREATE INDEX IF NOT EXISTS idx_packets_src ON packets(src);
             CREATE INDEX IF NOT EXISTS idx_packets_dst ON packets(dst);
@@ -65,6 +78,9 @@ class Store:
                 db.execute("ALTER TABLE packets ADD COLUMN src_port INTEGER")
             if "dst_port" not in packet_columns:
                 db.execute("ALTER TABLE packets ADD COLUMN dst_port INTEGER")
+            device_columns = {row["name"] for row in db.execute("PRAGMA table_info(devices)")}
+            if "os_guess" not in device_columns:
+                db.execute("ALTER TABLE devices ADD COLUMN os_guess TEXT")
 
     def event(self, kind: str, summary: str, severity: str = "info", details: str = "{}"):
         now = datetime.now(timezone.utc).isoformat()
@@ -151,6 +167,57 @@ class Store:
     def sessions(self, limit: int = 500):
         with self.connect() as db:
             return db.execute("SELECT * FROM sessions ORDER BY last_seen DESC LIMIT ?", (limit,)).fetchall()
+
+    def record_nmap_results(self, target: str, kind: str, hosts: list[dict],
+                            exit_code: int, started_at: str):
+        completed = datetime.now(timezone.utc).isoformat()
+        service_count = sum(len(host.get("services", [])) for host in hosts)
+        with self.connect() as db:
+            db.execute("""INSERT INTO scan_runs
+                (target,kind,started_at,completed_at,exit_code,hosts_up,services_found)
+                VALUES(?,?,?,?,?,?,?)""",
+                (target, kind, started_at, completed, exit_code, len(hosts), service_count))
+            for host in hosts:
+                address = host["address"]
+                db.execute("""INSERT INTO devices
+                    (address,mac,hostname,vendor,os_guess,first_seen,last_seen,source)
+                    VALUES(?,?,?,?,?,?,?,'nmap')
+                    ON CONFLICT(address) DO UPDATE SET
+                    mac=CASE WHEN excluded.mac='' THEN devices.mac ELSE excluded.mac END,
+                    hostname=CASE WHEN excluded.hostname='' THEN devices.hostname ELSE excluded.hostname END,
+                    vendor=CASE WHEN excluded.vendor='' THEN devices.vendor ELSE excluded.vendor END,
+                    os_guess=CASE WHEN excluded.os_guess='' THEN devices.os_guess ELSE excluded.os_guess END,
+                    last_seen=excluded.last_seen,
+                    source=CASE WHEN devices.source='passive' THEN 'passive+nmap' ELSE devices.source END""",
+                    (address, host.get("mac", ""), host.get("hostname", ""),
+                     host.get("vendor", ""), host.get("os_guess", ""), completed, completed))
+                for service in host.get("services", []):
+                    db.execute("""INSERT INTO services
+                        (address,protocol,port,state,name,product,version,extra,tunnel,first_seen,last_seen,source)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,'nmap')
+                        ON CONFLICT(address,protocol,port) DO UPDATE SET
+                        state=excluded.state,name=excluded.name,product=excluded.product,
+                        version=excluded.version,extra=excluded.extra,tunnel=excluded.tunnel,
+                        last_seen=excluded.last_seen""",
+                        (address, service["protocol"], service["port"], service["state"],
+                         service.get("name", ""), service.get("product", ""),
+                         service.get("version", ""), service.get("extra", ""),
+                         service.get("tunnel", ""), completed, completed))
+            db.execute("""INSERT INTO events(ts,kind,severity,summary,details)
+                VALUES(?,?,?,?,?)""",
+                (completed, "scan", "info",
+                 f"Nmap {kind} completed: {len(hosts)} hosts, {service_count} services",
+                 target))
+        return {"hosts": len(hosts), "services": service_count}
+
+    def services(self, limit: int = 2000):
+        with self.connect() as db:
+            return db.execute("""SELECT * FROM services
+                ORDER BY address,port LIMIT ?""", (limit,)).fetchall()
+
+    def scan_runs(self, limit: int = 100):
+        with self.connect() as db:
+            return db.execute("SELECT * FROM scan_runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
 
     def events(self, limit: int = 100):
         with self.connect() as db:
