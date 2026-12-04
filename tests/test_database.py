@@ -43,3 +43,21 @@ def test_migrates_early_packet_schema(tmp_path):
     assert {"src_port", "dst_port"} <= columns
     store.packet({"time":"now","src":"a","dst":"b","protocol":"icmp","length":1})
     assert store.counts()["packets"] == 1
+
+
+def test_nmap_results_update_inventory_and_services(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    result = store.record_nmap_results(
+        "192.0.2.0/24", "service",
+        [{"address":"192.0.2.10","mac":"aa:bb:cc:dd:ee:ff","hostname":"router",
+          "vendor":"Example","os_guess":"Linux",
+          "services":[{"protocol":"tcp","port":22,"state":"open","name":"ssh","product":"OpenSSH","version":"9.0"}]}],
+        0, "2026-01-01T00:00:00+00:00")
+    assert result == {"hosts":1,"services":1}
+    device = store.devices()[0]
+    assert device["hostname"] == "router"
+    assert device["os_guess"] == "Linux"
+    service = store.services()[0]
+    assert service["port"] == 22
+    assert service["name"] == "ssh"
+    assert store.scan_runs()[0]["target"] == "192.0.2.0/24"
