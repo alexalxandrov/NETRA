@@ -30,3 +30,16 @@ def test_packets_without_ports_share_one_session(tmp_path):
     store.packet_many(rows)
     assert store.counts()["sessions"] == 1
     assert store.sessions()[0]["packets"] == 2
+
+
+def test_migrates_early_packet_schema(tmp_path):
+    import sqlite3
+    path = tmp_path / "legacy.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE packets (id INTEGER PRIMARY KEY, ts TEXT NOT NULL, number INTEGER, src TEXT, dst TEXT, protocol TEXT, length INTEGER, info TEXT, source_file TEXT)")
+    store = Store(str(path))
+    with store.connect() as db:
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(packets)")}
+    assert {"src_port", "dst_port"} <= columns
+    store.packet({"time":"now","src":"a","dst":"b","protocol":"icmp","length":1})
+    assert store.counts()["packets"] == 1
