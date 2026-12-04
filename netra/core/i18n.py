@@ -1,7 +1,7 @@
 TEXT = {
     "en": {
         "overview": "Overview", "capture": "Live capture", "packets": "Packets",
-        "networks": "Networks", "devices": "Devices", "sessions": "Sessions",
+        "networks": "Networks", "devices": "Devices", "services": "Services", "sessions": "Sessions",
         "forensics": "Forensics", "exports": "Exports", "settings": "Settings",
         "ready": "Ready", "observatory": "NETWORK OBSERVATORY",
         "passive": "Passive observation by default", "start": "Start capture",
@@ -31,7 +31,7 @@ TEXT = {
     },
     "ru": {
         "overview": "Обзор", "capture": "Захват трафика", "packets": "Пакеты",
-        "networks": "Сети", "devices": "Устройства", "sessions": "Сеансы",
+        "networks": "Сети", "devices": "Устройства", "services": "Службы", "sessions": "Сеансы",
         "forensics": "Форензика", "exports": "Экспорт", "settings": "Настройки",
         "ready": "Готово", "observatory": "СЕТЕВАЯ ОБСЕРВАТОРИЯ",
         "passive": "По умолчанию — пассивное наблюдение", "start": "Начать захват",
