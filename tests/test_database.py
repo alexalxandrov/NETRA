@@ -9,7 +9,7 @@ def test_packet_batch_persists_packets_devices_and_sessions(tmp_path):
         {"time":"2026-01-01T00:00:01Z","number":2,"src":"192.0.2.1","dst":"198.51.100.2",
          "protocol":"tcp","length":70,"src_mac":"aa:bb","src_port":1234,"dst_port":443},
     ])
-    assert store.counts() == {"packets":2,"devices":2,"events":0,"sessions":1}
+    assert store.counts() == {"packets":2,"devices":2,"events":0,"sessions":1,"networks":0}
     session = store.sessions()[0]
     assert session["packets"] == 2
     assert session["bytes"] == 130
@@ -61,3 +61,15 @@ def test_nmap_results_update_inventory_and_services(tmp_path):
     assert service["port"] == 22
     assert service["name"] == "ssh"
     assert store.scan_runs()[0]["target"] == "192.0.2.0/24"
+
+
+def test_wifi_observations_update_by_bssid(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    store.observe_networks([{"bssid":"aa:bb:cc:dd:ee:ff","ssid":"Lab","channel":36,
+                             "frequency":5180,"signal":80,"security":"WPA2","in_use":True}])
+    store.observe_networks([{"bssid":"aa:bb:cc:dd:ee:ff","ssid":"Lab","channel":36,
+                             "frequency":5180,"signal":72,"security":"WPA2","in_use":False}])
+    assert store.counts()["networks"] == 1
+    network = store.networks()[0]
+    assert network["signal"] == 72
+    assert network["in_use"] == 0
