@@ -30,9 +30,9 @@ def test_tshark_can_write_pcapng_and_emit_fields_in_one_pass(tmp_path):
     _write_one_packet(source)
     result = subprocess.run(
         [tshark, "-n", "-r", str(source), "-w", str(output), "-P", "-T", "fields",
-         "-E", "separator=\\t", "-e", "frame.number", "-e", "ip.src", "-e", "ip.dst"],
+         "-E", "separator=/t", "-e", "frame.number", "-e", "ip.src", "-e", "ip.dst"],
         check=True, capture_output=True, text=True, timeout=20,
     )
     assert "192.0.2.1" in result.stdout
     assert "198.51.100.2" in result.stdout
-    assert output.read_bytes().startswith(b"\\x0a\\x0d\\x0d\\x0a")
+    assert output.read_bytes().startswith(bytes.fromhex("0a0d0d0a"))
