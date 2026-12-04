@@ -21,3 +21,12 @@ def test_event_and_checkpoint(tmp_path):
     store.event("capture", "started")
     assert store.events()[0]["summary"] == "started"
     store.checkpoint()
+
+
+def test_packets_without_ports_share_one_session(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    rows = [{"time":"2026-01-01T00:00:00Z","src":"192.0.2.1","dst":"198.51.100.2","protocol":"icmp","length":64},
+            {"time":"2026-01-01T00:00:01Z","src":"192.0.2.1","dst":"198.51.100.2","protocol":"icmp","length":72}]
+    store.packet_many(rows)
+    assert store.counts()["sessions"] == 1
+    assert store.sessions()[0]["packets"] == 2
