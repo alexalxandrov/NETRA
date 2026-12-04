@@ -19,5 +19,6 @@ def test_main_window_builds_with_read_only_console(tmp_path, monkeypatch):
     assert window.sessions_table.columnCount() == 6
     assert window.devices_table.columnCount() == 7
     assert window.services_table.columnCount() == 7
+    assert window.networks_table.columnCount() == 9
     window.close()
     app.processEvents()
