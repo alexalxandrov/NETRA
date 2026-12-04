@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from netra.core.database import Store
 from netra.core.i18n import tr
-from netra.core.packet import parse_tshark_line
+from netra.core.packet import TsharkStreamParser
 from netra.core.targets import validate_target
 from netra.ui.terminal import TerminalPane
 
@@ -120,7 +120,7 @@ class MainWindow(QMainWindow):
         self.capture_active = False
         self.packet_total = 0
         self.byte_total = 0
-        self.capture_buffer = ""
+        self.packet_stream = TsharkStreamParser()
         self.started_at = None
         self.setWindowTitle("NETRA — Network Observatory")
         self.resize(1440, 920)
@@ -500,7 +500,7 @@ class MainWindow(QMainWindow):
             return
         self.packet_total = 0
         self.byte_total = 0
-        self.capture_buffer = ""
+        self.packet_stream.reset()
         self.capture_active = True
         self.started_at = time.monotonic()
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -562,7 +562,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "NETRA", "Stop live capture before opening an offline file.")
             return
         self.offline_file = path
-        self.capture_buffer = ""
+        self.packet_stream.reset()
         self.packet_total = 0
         self.byte_total = 0
         args = ["-n", "-r", path, "-T", "fields", "-E", "separator=\t", "-E", "quote=d"]
@@ -572,21 +572,7 @@ class MainWindow(QMainWindow):
         self._run_command("tshark", args, "offline")
 
     def _consume_capture(self, raw, source_file="", final=False):
-        self.capture_buffer += raw
-        parts = self.capture_buffer.split("\\n")
-        if final:
-            lines = parts
-            self.capture_buffer = ""
-        else:
-            lines = parts[:-1]
-            self.capture_buffer = parts[-1]
-        rows = []
-        for line in lines:
-            line = line.rstrip("\\r")
-            if line:
-                row = parse_tshark_line(line, source_file)
-                if row is not None:
-                    rows.append(row)
+        rows = self.packet_stream.feed(raw, source_file, final=final)
         if not rows:
             return
         self.store.packet_many(rows)
