@@ -1,27 +1,62 @@
 # NETRA architecture
 
-## Design principles
+## Principles
 
-- Local-first: all persistent state is stored under the user's local data directory.
-- Passive by default: live capture observes an explicitly selected interface.
-- Active inventory is a separate action with a literal IP/CIDR target and a confirmation dialog.
-- No arbitrary shell: subprocesses are launched with an executable and argument array; no shell interpreter is used.
-- The embedded console is output-only.
-- Original live captures are retained as PCAPNG when dumpcap is available. Decoded metadata is indexed in SQLite.
-- Offline analysis reads the selected source file without modifying it.
+- Local-first; SQLite and PCAPNG remain on the user's machine.
+- Passive observation by default.
+- Active inventory is a separate, explicit, confirmed operation.
+- No arbitrary shell; child processes are started with executable + argument arrays.
+- The embedded process console is read-only.
+- Original packet captures are kept separate from derived indexes.
+- Packet and scan observations retain their source and timestamps.
 
-## Components
+## Modules
 
-- netra.ui.main_window: navigation, pages, controls, process lifecycle and presentation.
-- netra.ui.terminal: bounded, read-only process output with ANSI color handling.
-- netra.core.database: SQLite event, device and packet memory.
-- netra.core.targets: strict IP/CIDR validation for active inventory.
-- netra.core.i18n: Russian and English interface strings.
+- `netra.ui.main_window`: navigation, Qt widgets, process lifecycle, capture and export flows.
+- `netra.ui.terminal`: read-only output view with ANSI color handling and bounded history.
+- `netra.core.packet`: TShark field decoding and chunk-safe streaming parser.
+- `netra.core.database`: SQLite schema, forward migrations, batch packet ingestion, device/session/network/service/scan history.
+- `netra.core.nmap`: safe parsing of Nmap XML output.
+- `netra.core.wifi`: parser for cached NetworkManager Wi-Fi rows.
+- `netra.core.targets`: strict literal IP/CIDR validation.
+- `netra.core.i18n`: Russian and English labels.
 
-## Process model
+## Data model
 
-NETRA starts TShark and dumpcap as separate processes for live decoded display and raw PCAPNG retention. Nmap is only started after explicit target validation and user confirmation. Commands are never passed through shell=True or a shell prompt.
+- `packets`: packet-level metadata; original payload remains in PCAPNG.
+- `devices`: observed endpoints and later Nmap enrichment.
+- `sessions`: directional endpoint/protocol/port aggregates.
+- `networks`: Wi-Fi BSSID observations and signal/security history.
+- `services`: Nmap service state and version observations.
+- `scan_runs`: active inventory run metadata.
+- `events`: application timeline and operational events.
 
-## Current limitations
+## Capture
 
-The first foundation does not yet implement a complete Wi-Fi monitor-mode controller, session reconstruction, protocol-specific forensic dissectors, network fingerprinting, encrypted archive storage, or a full Debian package. These are separate milestones and must be implemented with tests.
+NETRA uses TShark for packet decoding and Dumpcap for PCAPNG retention when available. These are separate capture processes in this foundation and therefore may duplicate interface capture work; a future capture-engine consolidation should remove the duplicate acquisition path. TShark output is buffered across QProcess chunks before parsing. SQLite writes are batched to avoid a transaction per packet.
+
+## Wi-Fi
+
+The current Wi-Fi workflow reads NetworkManager's existing cache with `nmcli ... --rescan no`. It does not initiate scans or switch interfaces into monitor mode. Raw 802.11 monitor capture and adapter capability detection remain future work.
+
+## Nmap
+
+Nmap is invoked only after strict target validation and a confirmation dialog. Results are requested as XML on stdout; progress and diagnostics are read from stderr. XML is parsed into host, OS guess, MAC/vendor and service observations. No shell interpreter is used.
+
+## Exports
+
+- MINIMUM: counts, devices and events.
+- STANDARD: MINIMUM plus recent packet metadata.
+- FULL FORENSIC: SQLite database, process log, original PCAPNG files and SHA-256 manifest.
+
+The full archive hashes files in streaming chunks to avoid reading large captures into memory. The archive itself is not encrypted; users should protect their local storage and exports.
+
+## Known gaps
+
+- Monitor-mode switching and rollback.
+- Detailed Wi-Fi management and wireless frame indexing.
+- Protocol-specific dissectors, TCP stream reconstruction and object extraction.
+- Bidirectional session canonicalization and richer session state.
+- Storage quotas, ring buffers and capture retention policy.
+- Encrypted export and stronger evidence-chain auditability.
+- Live testing on supported Kali adapters and distributions.
