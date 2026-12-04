@@ -531,7 +531,7 @@ class MainWindow(QMainWindow):
 
     def _capture_args(self, interface, output_path):
         args = ["-n", "-l", "-i", interface, "-w", str(output_path), "-P",
-                "-T", "fields", "-E", "separator=\\t", "-E", "quote=d"]
+                "-T", "fields", "-E", "separator=/t", "-E", "quote=d"]
         for field in FIELDS:
             args.extend(["-e", field])
         return args
