@@ -21,14 +21,10 @@ NETRA (Network Environment Tracking & Reconnaissance Archive) is a local-first d
 
 ## Run on Kali / Debian
 
-    sudo apt update
-    sudo apt install -y python3 python3-venv python3-pip tshark nmap
-    python3 -m venv .venv
-    . .venv/bin/activate
-    pip install -e .
-    python -m netra
+    bash scripts/install-kali.sh
+    .venv/bin/netra
 
-For live capture, grant packet-capture permissions using your distribution's recommended Wireshark group/capabilities configuration, or launch the application with the required privileges. Prefer least privilege.
+NETRA stores original live captures in ~/.local/share/netra/captures when dumpcap is available. For live capture, grant packet-capture permissions using your distribution's recommended Wireshark group/capabilities configuration. Prefer least privilege; do not grant broad capabilities to Python.
 
 ## Safety model
 
