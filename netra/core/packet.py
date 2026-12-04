@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import csv
+from datetime import datetime, timezone
 
 FIELDS = [
-    "frame.number", "frame.time", "eth.src", "eth.dst", "ip.src", "ip.dst",
+    "frame.number", "frame.time_epoch", "eth.src", "eth.dst", "ip.src", "ip.dst",
     "ipv6.src", "ipv6.dst", "frame.protocols", "frame.len", "frame.info",
     "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport",
 ]
@@ -17,6 +18,10 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
             return None
         (number, stamp, eth_src, eth_dst, ip_src, ip_dst, ip6_src, ip6_dst,
          protocols, length, info, tcp_sp, tcp_dp, udp_sp, udp_dp) = values[:15]
+        try:
+            stamp = datetime.fromtimestamp(float(stamp), timezone.utc).isoformat(timespec="microseconds")
+        except (ValueError, OverflowError, OSError):
+            pass
         src = ip_src or ip6_src or eth_src
         dst = ip_dst or ip6_dst or eth_dst
         if not src and not dst:
