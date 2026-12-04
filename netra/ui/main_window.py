@@ -1,0 +1,596 @@
+from __future__ import annotations
+
+import csv
+import shutil
+import time
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QProcess, QSettings, QTimer
+from PySide6.QtGui import QAction, QFont
+from PySide6.QtWidgets import (
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QFrame, QStackedWidget, QTableWidget, QTableWidgetItem, QHeaderView,
+    QComboBox, QFileDialog, QMessageBox, QLineEdit, QFormLayout, QDockWidget,
+    QGridLayout, QProgressBar, QTabWidget, QDialog, QDialogButtonBox,
+)
+
+from netra.core.database import Store
+from netra.core.i18n import tr
+from netra.core.targets import validate_target
+from netra.ui.terminal import TerminalPane
+
+
+DARK_QSS = """
+QMainWindow, QWidget { background:#0b111a; color:#dce5f0; font-family:'Inter','Noto Sans',sans-serif; font-size:13px; }
+QFrame#sidebar { background:#0e1723; border-right:1px solid #1c2a3a; }
+QFrame#topbar, QFrame#card { background:#111d2b; border:1px solid #203147; border-radius:9px; }
+QLabel#brand { color:#e9f2ff; font-size:18px; font-weight:800; letter-spacing:2px; }
+QLabel#muted { color:#8494a9; }
+QLabel#eyebrow { color:#7d94ae; font-size:10px; font-weight:700; letter-spacing:1.5px; }
+QLabel#metric { color:#f3f7fc; font-size:26px; font-weight:700; }
+QPushButton { background:#17283a; color:#dce8f5; border:1px solid #2b4058; border-radius:6px; padding:8px 12px; }
+QPushButton:hover { background:#203a54; border-color:#4c789e; }
+QPushButton:disabled { color:#64748b; background:#121d29; }
+QPushButton#primary { background:#147d86; border-color:#1aa3a4; color:white; font-weight:700; }
+QPushButton#danger { background:#642d3b; border-color:#934253; color:#ffe5e9; }
+QPushButton#nav { text-align:left; background:transparent; border:0; padding:10px 12px; color:#aab9cb; }
+QPushButton#nav:checked { background:#19334a; color:#8be0e0; border-left:3px solid #24b7b0; }
+QPushButton#subtle { background:transparent; border:0; color:#91a5bc; padding:4px 8px; }
+QLineEdit, QComboBox { background:#0b1521; border:1px solid #2a3b50; border-radius:6px; padding:8px; color:#e4edf7; }
+QTableWidget { background:#0d1723; alternate-background-color:#101e2c; gridline-color:#1e3044; border:1px solid #203147; border-radius:7px; }
+QHeaderView::section { background:#142337; color:#93a9c1; padding:8px; border:0; border-bottom:1px solid #2b4058; }
+QProgressBar { background:#142337; border:0; border-radius:4px; height:7px; text-align:center; }
+QProgressBar::chunk { background:#23aaa5; border-radius:4px; }
+QTextEdit#terminal { background:#080d14; color:#d5deea; border:1px solid #1b2a3a; border-radius:7px; font-family:'JetBrains Mono','DejaVu Sans Mono',monospace; font-size:12px; }
+QMenuBar, QMenu { background:#0e1723; color:#dce5f0; }
+QMenu::item:selected { background:#1c3a52; }
+QStatusBar { background:#0e1723; color:#8494a9; border-top:1px solid #1c2a3a; }
+QTabWidget::pane { border:1px solid #203147; }
+"""
+
+LIGHT_QSS = """
+QMainWindow, QWidget { background:#f2f5f8; color:#172638; font-family:'Noto Sans',sans-serif; font-size:13px; }
+QFrame#sidebar { background:#e7edf3; border-right:1px solid #ccd7e2; }
+QFrame#topbar, QFrame#card { background:white; border:1px solid #d4dee8; border-radius:9px; }
+QLabel#brand { color:#142b43; font-size:18px; font-weight:800; letter-spacing:2px; }
+QLabel#muted { color:#61758a; }
+QLabel#eyebrow { color:#607b96; font-size:10px; font-weight:700; letter-spacing:1.5px; }
+QLabel#metric { color:#142b43; font-size:26px; font-weight:700; }
+QPushButton { background:#e6edf4; color:#1b344d; border:1px solid #c6d3df; border-radius:6px; padding:8px 12px; }
+QPushButton:hover { background:#d7e5f1; }
+QPushButton#primary { background:#087f83; color:white; border-color:#087f83; font-weight:700; }
+QPushButton#danger { background:#f7e4e7; color:#922f40; border-color:#e2b8c0; }
+QPushButton#nav { text-align:left; background:transparent; border:0; padding:10px 12px; color:#435c74; }
+QPushButton#nav:checked { background:#d4e6ef; color:#075f68; border-left:3px solid #078a8c; }
+QLineEdit, QComboBox { background:white; border:1px solid #c6d3df; border-radius:6px; padding:8px; color:#172638; }
+QTableWidget { background:white; alternate-background-color:#f4f7fa; gridline-color:#dce4eb; border:1px solid #d4dee8; border-radius:7px; }
+QHeaderView::section { background:#e8eef4; color:#526a81; padding:8px; border:0; }
+QTextEdit#terminal { background:#101722; color:#d5deea; border:1px solid #26384b; border-radius:7px; font-family:monospace; }
+QStatusBar { background:#e7edf3; color:#61758a; }
+"""
+
+FIELDS = ["frame.number", "frame.time", "eth.src", "eth.dst", "ip.src", "ip.dst",
+          "ipv6.src", "ipv6.dst", "frame.protocols", "frame.len", "frame.info"]
+
+
+class MetricCard(QFrame):
+    def __init__(self, title: str, value: str = "0"):
+        super().__init__()
+        self.setObjectName("card")
+        box = QVBoxLayout(self)
+        label = QLabel(title.upper())
+        label.setObjectName("eyebrow")
+        self.value = QLabel(value)
+        self.value.setObjectName("metric")
+        box.addWidget(label)
+        box.addWidget(self.value)
+
+    def set_value(self, value):
+        self.value.setText(str(value))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("NETRA", "NETRA")
+        self.language = self.settings.value("language", "ru")
+        self.store = Store()
+        self.capture = None
+        self.scan = None
+        self.capture_active = False
+        self.packet_total = 0
+        self.byte_total = 0
+        self.started_at = None
+        self.setWindowTitle("NETRA — Network Observatory")
+        self.resize(1440, 920)
+        self.setMinimumSize(1100, 720)
+        self._build()
+        self._apply_theme()
+        self._refresh_metrics()
+        self._log("NETRA 0.1.0 · local workspace initialized", "success")
+
+    def t(self, key):
+        return tr(key, self.language)
+
+    def _build(self):
+        root = QWidget()
+        self.setCentralWidget(root)
+        outer = QHBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(218)
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(14, 18, 14, 14)
+        brand = QLabel("NETRA")
+        brand.setObjectName("brand")
+        side.addWidget(brand)
+        sub = QLabel("NETWORK OBSERVATORY")
+        sub.setObjectName("eyebrow")
+        side.addWidget(sub)
+        side.addSpacing(22)
+        self.nav = {}
+        self.stack = QStackedWidget()
+        self.page_names = ["overview", "capture", "packets", "networks", "devices",
+                           "sessions", "forensics", "exports", "settings"]
+        for key in self.page_names:
+            button = QPushButton(self.t(key))
+            button.setObjectName("nav")
+            button.setCheckable(True)
+            button.clicked.connect(lambda checked=False, k=key: self._navigate(k))
+            side.addWidget(button)
+            self.nav[key] = button
+            self.stack.addWidget(self._make_page(key))
+        side.addStretch()
+        side.addWidget(QLabel("LOCAL · OFFLINE · NO AI"))
+        outer.addWidget(side)
+
+        content = QVBoxLayout()
+        content.setContentsMargins(18, 14, 18, 10)
+        content.setSpacing(10)
+        top = QFrame()
+        top.setObjectName("topbar")
+        topbox = QHBoxLayout(top)
+        self.page_title = QLabel(self.t("overview"))
+        self.page_title.setStyleSheet("font-size:18px;font-weight:700")
+        self.live_label = QLabel("●  IDLE")
+        self.live_label.setObjectName("muted")
+        topbox.addWidget(self.page_title)
+        topbox.addStretch()
+        topbox.addWidget(self.live_label)
+        self.lang_button = QPushButton("RU / EN")
+        self.lang_button.clicked.connect(self._toggle_language)
+        topbox.addWidget(self.lang_button)
+        content.addWidget(top)
+        content.addWidget(self.stack, 1)
+        outer.addLayout(content, 1)
+
+        dock = QDockWidget(self.t("terminal"), self)
+        dock.setObjectName("processDock")
+        dock.setAllowedAreas(Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.terminal = TerminalPane(self.t("terminal"), self.t("terminal_hint"))
+        dock.setWidget(self.terminal)
+        dock.setMinimumHeight(190)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock)
+        self.terminal_dock = dock
+        self._build_menus()
+        self.statusBar().showMessage(self.t("ready"))
+        self.nav["overview"].setChecked(True)
+
+    def _make_page(self, key):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(2, 8, 2, 2)
+        layout.setSpacing(12)
+        if key == "overview":
+            cards = QGridLayout()
+            self.metric_packets = MetricCard(self.t("packets_seen"))
+            self.metric_devices = MetricCard(self.t("known_devices"))
+            self.metric_networks = MetricCard(self.t("known_networks"))
+            self.metric_events = MetricCard("Events")
+            for i, card in enumerate([self.metric_packets, self.metric_devices, self.metric_networks, self.metric_events]):
+                cards.addWidget(card, 0, i)
+            layout.addLayout(cards)
+            intro = QFrame()
+            intro.setObjectName("card")
+            box = QVBoxLayout(intro)
+            title = QLabel("Observe · Remember · Investigate")
+            title.setStyleSheet("font-size:22px;font-weight:700")
+            desc = QLabel(self.t("passive") + "  ·  Local SQLite memory  ·  PCAPNG evidence  ·  Explicit active checks")
+            desc.setObjectName("muted")
+            box.addWidget(title)
+            box.addWidget(desc)
+            layout.addWidget(intro)
+            self.overview_table = self._table(["Time", "Event", "Severity", "Details"])
+            layout.addWidget(self.overview_table, 1)
+        elif key == "capture":
+            card = QFrame()
+            card.setObjectName("card")
+            form = QVBoxLayout(card)
+            form.addWidget(QLabel(self.t("capture_hint")))
+            row = QHBoxLayout()
+            self.interface_combo = QComboBox()
+            self.refresh_button = QPushButton(self.t("refresh"))
+            self.refresh_button.clicked.connect(self._refresh_interfaces)
+            self.start_button = QPushButton(self.t("start"))
+            self.start_button.setObjectName("primary")
+            self.start_button.clicked.connect(self._start_capture)
+            self.stop_button = QPushButton(self.t("stop"))
+            self.stop_button.setObjectName("danger")
+            self.stop_button.setEnabled(False)
+            self.stop_button.clicked.connect(self._stop_capture)
+            row.addWidget(QLabel(self.t("interface")))
+            row.addWidget(self.interface_combo, 1)
+            row.addWidget(self.refresh_button)
+            row.addWidget(self.start_button)
+            row.addWidget(self.stop_button)
+            form.addLayout(row)
+            file_row = QHBoxLayout()
+            open_btn = QPushButton(self.t("open_file"))
+            open_btn.clicked.connect(self._open_capture)
+            file_row.addWidget(open_btn)
+            file_row.addStretch()
+            self.capture_progress = QProgressBar()
+            self.capture_progress.setRange(0, 0)
+            self.capture_progress.setVisible(False)
+            file_row.addWidget(self.capture_progress, 1)
+            form.addLayout(file_row)
+            layout.addWidget(card)
+            layout.addWidget(self._table([self.t("time"), self.t("source"), self.t("destination"),
+                                          self.t("protocol"), self.t("length"), "Info"]), 1)
+            self.capture_table = layout.itemAt(1).widget()
+        elif key == "packets":
+            self.packet_table = self._table(["#", self.t("time"), self.t("source"), self.t("destination"),
+                                             self.t("protocol"), self.t("length"), "Info"])
+            layout.addWidget(self.packet_table, 1)
+        elif key in ("networks", "devices", "sessions"):
+            layout.addWidget(QLabel(self.t("no_data") if key == "sessions" else ""))
+            headers = {
+                "networks": ["SSID", "BSSID", "Channel", "Security", "First seen", "Last seen"],
+                "devices": ["IP", "MAC", "Hostname", "Vendor", "First seen", "Last seen"],
+                "sessions": ["Start", "Source", "Destination", "Protocol", "Packets", "Bytes"],
+            }
+            table = self._table(headers[key])
+            setattr(self, key + "_table", table)
+            layout.addWidget(table, 1)
+            if key == "devices":
+                btn = QPushButton(self.t("deep_scan"))
+                btn.clicked.connect(self._scan_selected_device)
+                layout.addWidget(btn)
+        elif key == "forensics":
+            card = QFrame()
+            card.setObjectName("card")
+            box = QVBoxLayout(card)
+            box.addWidget(QLabel("Offline analysis workspace"))
+            box.addWidget(QLabel("Open a PCAP/PCAPNG file from the Capture page. Original files are never modified."))
+            layout.addWidget(card)
+            layout.addWidget(self._table(["Artifact", "Type", "SHA-256", "Source", "Status"]), 1)
+        elif key == "exports":
+            card = QFrame()
+            card.setObjectName("card")
+            box = QVBoxLayout(card)
+            box.addWidget(QLabel("Export profiles"))
+            for name, detail in [
+                ("MINIMUM", "Inventory, event timeline and aggregate statistics"),
+                ("STANDARD", "Metadata, packets, sessions, scan logs and reports"),
+                ("FULL FORENSIC", "Original captures, all local records, logs and integrity manifest"),
+            ]:
+                row = QHBoxLayout()
+                row.addWidget(QLabel(name + " — " + detail), 1)
+                button = QPushButton("Export JSON")
+                button.clicked.connect(lambda checked=False, n=name: self._export_json(n))
+                row.addWidget(button)
+                box.addLayout(row)
+            layout.addWidget(card)
+            layout.addStretch()
+        elif key == "settings":
+            card = QFrame()
+            card.setObjectName("card")
+            form = QFormLayout(card)
+            self.language_combo = QComboBox()
+            self.language_combo.addItem("Русский", "ru")
+            self.language_combo.addItem("English", "en")
+            self.language_combo.setCurrentIndex(0 if self.language == "ru" else 1)
+            self.language_combo.currentIndexChanged.connect(self._set_language)
+            self.theme_combo = QComboBox()
+            self.theme_combo.addItem(self.t("dark"), "dark")
+            self.theme_combo.addItem(self.t("light"), "light")
+            self.theme_combo.currentIndexChanged.connect(self._apply_theme)
+            form.addRow(self.t("language"), self.language_combo)
+            form.addRow(self.t("theme"), self.theme_combo)
+            form.addRow(self.t("database"), QLabel(self.store.path))
+            layout.addWidget(card)
+            layout.addStretch()
+        return page
+
+    def _table(self, headers):
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.setAlternatingRowColors(True)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setSortingEnabled(True)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table.horizontalHeader().setStretchLastSection(True)
+        return table
+
+    def _build_menus(self):
+        bar = self.menuBar()
+        file_menu = bar.addMenu(self.t("file"))
+        quit_action = QAction(self.t("quit"), self)
+        quit_action.triggered.connect(self.close)
+        file_menu.addAction(quit_action)
+        view_menu = bar.addMenu(self.t("view"))
+        terminal_action = QAction(self.t("terminal"), self)
+        terminal_action.setCheckable(True)
+        terminal_action.setChecked(True)
+        terminal_action.triggered.connect(self.terminal_dock.setVisible)
+        view_menu.addAction(terminal_action)
+        tools_menu = bar.addMenu(self.t("tools"))
+        refresh_action = QAction(self.t("refresh"), self)
+        refresh_action.triggered.connect(self._refresh_interfaces)
+        tools_menu.addAction(refresh_action)
+        help_menu = bar.addMenu(self.t("help"))
+        about = QAction(self.t("about"), self)
+        about.triggered.connect(lambda: QMessageBox.about(self, "NETRA", "NETRA 0.1.0\nLocal-first network observatory\nNo AI · No cloud · No telemetry"))
+        help_menu.addAction(about)
+
+    def _navigate(self, key):
+        index = self.page_names.index(key)
+        self.stack.setCurrentIndex(index)
+        self.page_title.setText(self.t(key))
+        for name, button in self.nav.items():
+            button.setChecked(name == key)
+        if key == "devices":
+            self._load_devices()
+
+    def _toggle_language(self):
+        self.language = "en" if self.language == "ru" else "ru"
+        self.settings.setValue("language", self.language)
+        QMessageBox.information(self, "NETRA", self.t("language_saved"))
+        self._log("Language changed to " + self.language, "info")
+
+    def _set_language(self):
+        if hasattr(self, "language_combo"):
+            self.language = self.language_combo.currentData()
+            self.settings.setValue("language", self.language)
+            QMessageBox.information(self, "NETRA", "Restart NETRA to apply all translated labels.")
+
+    def _apply_theme(self):
+        theme = self.settings.value("theme", "dark")
+        if hasattr(self, "theme_combo"):
+            theme = self.theme_combo.currentData()
+            self.settings.setValue("theme", theme)
+        self.setStyleSheet(LIGHT_QSS if theme == "light" else DARK_QSS)
+
+    def _log(self, text, level="normal"):
+        if hasattr(self, "terminal"):
+            stamp = time.strftime("%H:%M:%S")
+            self.terminal.append(f"[{stamp}] {text}", level)
+
+    def _refresh_interfaces(self):
+        if not shutil.which("tshark"):
+            QMessageBox.warning(self, "NETRA", self.t("not_installed") + ": tshark")
+            return
+        self._run_command("tshark", ["-D"], "interfaces")
+
+    def _run_command(self, program, args, mode):
+        if self.scan and self.scan.state() != QProcess.ProcessState.NotRunning:
+            self._log("Another process is already running.", "warning")
+            return
+        proc = QProcess(self)
+        proc.setProgram(program)
+        proc.setArguments(args)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        proc.readyReadStandardOutput.connect(lambda p=proc, m=mode: self._process_output(p, m, False))
+        proc.readyReadStandardError.connect(lambda p=proc, m=mode: self._process_output(p, m, True))
+        proc.finished.connect(lambda code, status, p=proc, m=mode: self._process_finished(p, m, code))
+        self.scan = proc
+        self._log("$ " + program + " " + " ".join(args), "info")
+        proc.start()
+
+    def _process_output(self, proc, mode, is_error):
+        raw = bytes(proc.readAllStandardError() if is_error else proc.readAllStandardOutput()).decode(errors="replace")
+        if mode == "interfaces":
+            for line in raw.splitlines():
+                if ")" in line:
+                    value = line.split(")", 1)[1].strip()
+                    if value and self.interface_combo.findText(value) < 0:
+                        self.interface_combo.addItem(value)
+        elif mode == "nmap":
+            self._log(raw.rstrip(), "warning" if is_error else "normal")
+        elif mode == "capture":
+            self._consume_capture(raw)
+        elif mode == "offline":
+            self._consume_capture(raw, source_file=self.offline_file)
+
+    def _process_finished(self, proc, mode, code):
+        if mode in ("capture", "offline"):
+            self.capture_active = False
+            self.start_button.setEnabled(True)
+            self.stop_button.setEnabled(False)
+            self.capture_progress.setVisible(False)
+            self.live_label.setText("●  IDLE")
+            self._log(self.t("capture_stopped") + f" · exit={code}", "success" if code == 0 else "warning")
+        else:
+            self._log(f"Process finished · exit={code}", "success" if code == 0 else "warning")
+        if mode == "interfaces" and self.interface_combo.count() == 0:
+            self._log("No interfaces reported by TShark.", "warning")
+        self._refresh_metrics()
+
+    def _capture_args(self, interface):
+        args = ["-n", "-l", "-i", interface, "-T", "fields", "-E", "separator=\t", "-E", "quote=d"]
+        for field in FIELDS:
+            args.extend(["-e", field])
+        return args
+
+    def _start_capture(self):
+        if not shutil.which("tshark"):
+            QMessageBox.warning(self, "NETRA", self.t("not_installed") + ": tshark")
+            return
+        interface = self.interface_combo.currentText().strip()
+        if not interface:
+            QMessageBox.warning(self, "NETRA", self.t("no_interface"))
+            return
+        self.packet_total = 0
+        self.byte_total = 0
+        self.capture_active = True
+        self.started_at = time.monotonic()
+        self.capture = QProcess(self)
+        self.capture.setProgram("tshark")
+        self.capture.setArguments(self._capture_args(interface))
+        self.capture.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        self.capture.readyReadStandardOutput.connect(lambda: self._process_output(self.capture, "capture", False))
+        self.capture.readyReadStandardError.connect(lambda: self._process_output(self.capture, "capture", True))
+        self.capture.finished.connect(lambda code, status: self._process_finished(self.capture, "capture", code))
+        self.capture.start()
+        self.start_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+        self.capture_progress.setVisible(True)
+        self.live_label.setText("●  CAPTURING")
+        self._log(f"[CAPTURE] {self.t('capture_started')} · interface={interface}", "success")
+        self.store.event("capture", "Live capture started")
+
+    def _stop_capture(self):
+        if self.capture and self.capture.state() != QProcess.ProcessState.NotRunning:
+            self.capture.terminate()
+            if not self.capture.waitForFinished(1500):
+                self.capture.kill()
+            self.store.event("capture", "Live capture stopped")
+            self._log(self.t("capture_stopped"), "warning")
+
+    def _open_capture(self):
+        if not shutil.which("tshark"):
+            QMessageBox.warning(self, "NETRA", self.t("not_installed") + ": tshark")
+            return
+        path, _ = QFileDialog.getOpenFileName(self, self.t("open_file"), str(Path.home()),
+                                               "Captures (*.pcap *.pcapng *.cap);;All files (*)")
+        if not path:
+            return
+        self.offline_file = path
+        args = ["-n", "-r", path, "-T", "fields", "-E", "separator=\t", "-E", "quote=d"]
+        for field in FIELDS:
+            args.extend(["-e", field])
+        self._log(f"[OFFLINE] {self.t('offline_loaded')}: {path}", "success")
+        self._run_command("tshark", args, "offline")
+
+    def _consume_capture(self, raw, source_file=""):
+        for line in raw.splitlines():
+            try:
+                values = next(csv.reader([line], delimiter="\t", quotechar='"'))
+                if len(values) < len(FIELDS):
+                    continue
+                number, stamp, eth_src, eth_dst, ip_src, ip_dst, ip6_src, ip6_dst, protocols, length, info = values[:11]
+                src = ip_src or ip6_src or eth_src
+                dst = ip_dst or ip6_dst or eth_dst
+                protocol = protocols.split(":")[-1] if protocols else "UNKNOWN"
+                row = {"number": int(number) if number.isdigit() else None, "time": stamp,
+                       "src": src, "dst": dst, "protocol": protocol,
+                       "length": int(length) if length.isdigit() else 0,
+                       "info": info[:500], "source_file": source_file}
+                self.store.packet(row)
+                self.store.device(src, eth_src)
+                self.store.device(dst, eth_dst)
+                self.packet_total += 1
+                self.byte_total += row["length"]
+                self._append_packet_row(row)
+                if self.packet_total % 50 == 0:
+                    elapsed = max(0.1, time.monotonic() - (self.started_at or time.monotonic()))
+                    rate = self.packet_total / elapsed
+                    self._log(f"[CAPTURE] {self.packet_total:,} packets · {self.byte_total:,} bytes · {rate:.1f} pkt/s", "info")
+            except (ValueError, csv.Error, IndexError):
+                continue
+        self._refresh_metrics()
+
+    def _append_packet_row(self, row):
+        for table_name in ("capture_table", "packet_table"):
+            table = getattr(self, table_name, None)
+            if table is None:
+                continue
+            table.setSortingEnabled(False)
+            r = table.rowCount()
+            table.insertRow(r)
+            vals = [row.get("number") or "", row.get("time", ""), row.get("src", ""),
+                    row.get("dst", ""), row.get("protocol", ""), row.get("length", ""), row.get("info", "")]
+            if table.columnCount() == 6:
+                vals = vals[1:]
+            for c, value in enumerate(vals[:table.columnCount()]):
+                table.setItem(r, c, QTableWidgetItem(str(value)))
+            if r > 1000:
+                table.removeRow(0)
+            table.setSortingEnabled(True)
+
+    def _refresh_metrics(self):
+        counts = self.store.counts()
+        if hasattr(self, "metric_packets"):
+            self.metric_packets.set_value(f"{counts['packets']:,}")
+            self.metric_devices.set_value(f"{counts['devices']:,}")
+            self.metric_networks.set_value("—")
+            self.metric_events.set_value(f"{counts['events']:,}")
+
+    def _load_devices(self):
+        if not hasattr(self, "devices_table"):
+            return
+        rows = self.store.devices()
+        self.devices_table.setRowCount(0)
+        for row in rows:
+            r = self.devices_table.rowCount()
+            self.devices_table.insertRow(r)
+            for c, value in enumerate([row["address"], row["mac"], row["hostname"], row["vendor"],
+                                       row["first_seen"], row["last_seen"]]):
+                self.devices_table.setItem(r, c, QTableWidgetItem(str(value or "")))
+
+    def _scan_selected_device(self):
+        row = self.devices_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "NETRA", self.t("select_device"))
+            return
+        address = self.devices_table.item(row, 0).text()
+        self._active_scan(address, service=True)
+
+    def _active_scan(self, target, service=False):
+        if not shutil.which("nmap"):
+            QMessageBox.warning(self, "NETRA", self.t("not_installed") + ": nmap")
+            return
+        try:
+            target = validate_target(target)
+        except ValueError:
+            QMessageBox.warning(self, "NETRA", self.t("invalid_target"))
+            return
+        answer = QMessageBox.warning(self, "NETRA", self.t("confirm_scan"),
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                     QMessageBox.StandardButton.Cancel)
+        if answer != QMessageBox.StandardButton.Yes:
+            self._log(self.t("scan_cancelled"), "warning")
+            return
+        args = ["-n", "-v", "--stats-every", "2s"]
+        if service:
+            args.extend(["-sV", "--top-ports", "100"])
+        else:
+            args.append("-sn")
+        args.append(target)
+        self._log(f"[NMAP] {self.t('scan_started')} · {target}", "warning")
+        self.store.event("scan", f"Nmap scan started: {target}", "warning")
+        self._run_command("nmap", args, "nmap")
+
+    def _export_json(self, profile):
+        path, _ = QFileDialog.getSaveFileName(self, "Export NETRA archive", f"netra-{profile.lower().replace(' ', '-')}.json",
+                                               "JSON (*.json)")
+        if not path:
+            return
+        import json
+        data = {"profile": profile, "exported_at": time.time(), "counts": self.store.counts(),
+                "packets": [dict(r) for r in self.store.recent_packets(100000)],
+                "devices": [dict(r) for r in self.store.devices()]}
+        Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._log(f"[EXPORT] {profile} archive written: {path}", "success")
+
+    def closeEvent(self, event):
+        for proc in (self.capture, self.scan):
+            if proc and proc.state() != QProcess.ProcessState.NotRunning:
+                proc.terminate()
+                if not proc.waitForFinished(1000):
+                    proc.kill()
+        event.accept()
