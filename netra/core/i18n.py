@@ -64,3 +64,25 @@ TEXT = {
 
 def tr(key: str, language: str = "ru") -> str:
     return TEXT.get(language, TEXT["ru"]).get(key, TEXT["ru"].get(key, key))
+
+
+TEXT["en"].update({
+    "events": "Events", "tagline": "Observe · Remember · Investigate",
+    "offline_workspace": "Offline analysis workspace",
+    "offline_desc": "Open a PCAP/PCAPNG file from the Capture page. Original files are never modified.",
+    "export_profiles": "Export profiles", "export_json": "Export data",
+    "minimum_desc": "Inventory, event timeline and aggregate statistics",
+    "standard_desc": "Metadata, packets, sessions, scan logs and reports",
+    "forensic_desc": "Original captures, all local records, logs and integrity manifest",
+    "language_restart": "Restart NETRA to apply the complete interface translation.",
+})
+TEXT["ru"].update({
+    "events": "События", "tagline": "Наблюдать · Запоминать · Исследовать",
+    "offline_workspace": "Офлайн-лаборатория анализа",
+    "offline_desc": "Откройте PCAP/PCAPNG на странице захвата. Исходные файлы не изменяются.",
+    "export_profiles": "Профили экспорта", "export_json": "Экспорт данных",
+    "minimum_desc": "Инвентаризация, временная шкала и общая статистика",
+    "standard_desc": "Метаданные, пакеты, сеансы, журналы сканирования и отчёты",
+    "forensic_desc": "Исходные захваты, локальные записи, журналы и манифест целостности",
+    "language_restart": "Перезапустите NETRA, чтобы применить перевод всего интерфейса.",
+})
