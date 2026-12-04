@@ -77,7 +77,7 @@ QTextEdit#terminal { background:#101722; color:#d5deea; border:1px solid #26384b
 QStatusBar { background:#e7edf3; color:#61758a; }
 """
 
-FIELDS = ["frame.number", "frame.time", "eth.src", "eth.dst", "ip.src", "ip.dst",
+FIELDS = ["frame.number", "frame.time_epoch", "eth.src", "eth.dst", "ip.src", "ip.dst",
           "ipv6.src", "ipv6.dst", "frame.protocols", "frame.len", "frame.info",
           "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport"]
 
