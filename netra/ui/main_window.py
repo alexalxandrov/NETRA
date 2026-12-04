@@ -114,7 +114,6 @@ class MainWindow(QMainWindow):
         self.language = self.settings.value("language", "ru")
         self.store = Store()
         self.capture = None
-        self.recorder = None
         self.capture_path = None
         self.scan = None
         self.nmap_xml_buffer = ""
@@ -495,8 +494,6 @@ class MainWindow(QMainWindow):
     def _process_finished(self, proc, mode, code):
         if mode in ("capture", "offline"):
             self._consume_capture("", source_file=self.offline_file if mode == "offline" else "", final=True)
-            if mode == "capture" and self.recorder and self.recorder.state() != QProcess.ProcessState.NotRunning:
-                self.recorder.terminate()
             self.capture_active = False
             self.start_button.setEnabled(True)
             self.stop_button.setEnabled(False)
@@ -532,8 +529,9 @@ class MainWindow(QMainWindow):
             self._log("No interfaces reported by TShark.", "warning")
         self._refresh_metrics()
 
-    def _capture_args(self, interface):
-        args = ["-n", "-l", "-i", interface, "-T", "fields", "-E", "separator=\t", "-E", "quote=d"]
+    def _capture_args(self, interface, output_path):
+        args = ["-n", "-l", "-i", interface, "-w", str(output_path), "-P",
+                "-T", "fields", "-E", "separator=\\t", "-E", "quote=d"]
         for field in FIELDS:
             args.extend(["-e", field])
         return args
@@ -541,6 +539,8 @@ class MainWindow(QMainWindow):
     def _start_capture(self):
         if not shutil.which("tshark"):
             QMessageBox.warning(self, "NETRA", self.t("not_installed") + ": tshark")
+            return
+        if self.capture_active:
             return
         interface = self.interface_combo.currentText().strip()
         if not interface:
@@ -551,50 +551,39 @@ class MainWindow(QMainWindow):
         self.packet_stream.reset()
         self.capture_active = True
         self.started_at = time.monotonic()
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         self.capture_path = self.capture_dir / f"capture-{stamp}.pcapng"
-        if shutil.which("dumpcap"):
-            self.recorder = QProcess(self)
-            self.recorder.setProgram("dumpcap")
-            self.recorder.setArguments(["-i", interface, "-w", str(self.capture_path)])
-            self.recorder.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
-            self.recorder.readyReadStandardError.connect(self._recorder_output)
-            self.recorder.finished.connect(lambda code, status: self._log(f"[PCAPNG] recorder stopped · exit={code} · {self.capture_path}", "success" if code == 0 else "warning"))
-            self.recorder.start()
-            self._log(f"[PCAPNG] writing original packets to {self.capture_path}", "success")
-        else:
-            self._log("dumpcap not found · decoded metadata only; install wireshark-common to retain PCAPNG originals", "warning")
         self.capture = QProcess(self)
         self.capture.setProgram("tshark")
-        self.capture.setArguments(self._capture_args(interface))
+        self.capture.setArguments(self._capture_args(interface, self.capture_path))
         self.capture.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
-        self.capture.readyReadStandardOutput.connect(lambda: self._process_output(self.capture, "capture", False))
-        self.capture.readyReadStandardError.connect(lambda: self._process_output(self.capture, "capture", True))
-        self.capture.finished.connect(lambda code, status: self._process_finished(self.capture, "capture", code))
+        self.capture.readyReadStandardOutput.connect(
+            lambda: self._process_output(self.capture, "capture", False))
+        self.capture.readyReadStandardError.connect(
+            lambda: self._process_output(self.capture, "capture", True))
+        self.capture.errorOccurred.connect(
+            lambda error: self._log(f"[CAPTURE] TShark process error: {error}", "error"))
+        self.capture.finished.connect(
+            lambda code, status: self._process_finished(self.capture, "capture", code))
         self.capture.start()
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self.capture_progress.setVisible(True)
         self.live_label.setText("●  CAPTURING")
+        self._log(f"[PCAPNG] TShark is retaining original packets: {self.capture_path}", "success")
         self._log(f"[CAPTURE] {self.t('capture_started')} · interface={interface}", "success")
         self.store.event("capture", "Live capture started")
-
-    def _recorder_output(self):
-        if not self.recorder:
-            return
-        raw = bytes(self.recorder.readAllStandardError()).decode(errors="replace").strip()
-        if raw:
-            self._log("[DUMPCAP] " + raw, "muted")
 
     def _stop_capture(self):
         if self.capture and self.capture.state() != QProcess.ProcessState.NotRunning:
             self.capture.terminate()
             if not self.capture.waitForFinished(1500):
                 self.capture.kill()
-        if self.recorder and self.recorder.state() != QProcess.ProcessState.NotRunning:
-            self.recorder.terminate()
-            if not self.recorder.waitForFinished(1500):
-                self.recorder.kill()
+        self.capture_active = False
+        self.start_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+        self.capture_progress.setVisible(False)
+        self.live_label.setText("●  IDLE")
         self.store.event("capture", "Live capture stopped")
         self._log(self.t("capture_stopped"), "warning")
 
@@ -810,7 +799,7 @@ class MainWindow(QMainWindow):
         self._log(f"[EXPORT] {profile} archive written: {path}", "success")
 
     def closeEvent(self, event):
-        for proc in (self.capture, self.recorder, self.scan):
+        for proc in (self.capture, self.scan):
             if proc and proc.state() != QProcess.ProcessState.NotRunning:
                 proc.terminate()
                 if not proc.waitForFinished(1000):
