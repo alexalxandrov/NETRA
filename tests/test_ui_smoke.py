@@ -1,0 +1,22 @@
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+from netra.ui.main_window import MainWindow
+
+
+def test_main_window_builds_with_read_only_console(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert window.page_names == [
+        "overview", "capture", "packets", "networks", "devices",
+        "sessions", "forensics", "exports", "settings",
+    ]
+    assert window.terminal.view.isReadOnly()
+    assert window.sessions_table.columnCount() == 6
+    assert window.devices_table.columnCount() == 6
+    window.close()
+    app.processEvents()
