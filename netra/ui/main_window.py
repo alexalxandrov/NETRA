@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 import shutil
 import time
 import zipfile
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from netra.core.database import Store
 from netra.core.i18n import tr
+from netra.core.packet import parse_tshark_output
 from netra.core.targets import validate_target
 from netra.ui.terminal import TerminalPane
 
@@ -74,7 +76,8 @@ QStatusBar { background:#e7edf3; color:#61758a; }
 """
 
 FIELDS = ["frame.number", "frame.time", "eth.src", "eth.dst", "ip.src", "ip.dst",
-          "ipv6.src", "ipv6.dst", "frame.protocols", "frame.len", "frame.info"]
+          "ipv6.src", "ipv6.dst", "frame.protocols", "frame.len", "frame.info",
+          "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport"]
 
 
 class MetricCard(QFrame):
@@ -257,7 +260,12 @@ class MainWindow(QMainWindow):
             scan_row.addWidget(QLabel(self.t("active_scan")))
             scan_row.addWidget(self.target_input, 1)
             scan_row.addWidget(discover_btn)
+            self.scan_progress = QProgressBar()
+            self.scan_progress.setRange(0, 100)
+            self.scan_progress.setValue(0)
+            self.scan_progress.setVisible(False)
             form.addLayout(scan_row)
+            form.addWidget(self.scan_progress)
             layout.addWidget(card)
             layout.addWidget(self._table([self.t("time"), self.t("source"), self.t("destination"),
                                           self.t("protocol"), self.t("length"), "Info"]), 1)
@@ -267,7 +275,10 @@ class MainWindow(QMainWindow):
                                              self.t("protocol"), self.t("length"), "Info"])
             layout.addWidget(self.packet_table, 1)
         elif key in ("networks", "devices", "sessions"):
-            layout.addWidget(QLabel(self.t("no_data") if key == "sessions" else ""))
+            if key == "sessions":
+                layout.addWidget(QLabel(self.t("sessions") + " · TCP/UDP conversation history"))
+            elif key == "networks":
+                layout.addWidget(QLabel("Wi-Fi discovery requires a supported wireless adapter and a separate wireless capture module."))
             headers = {
                 "networks": ["SSID", "BSSID", "Channel", "Security", "First seen", "Last seen"],
                 "devices": ["IP", "MAC", "Hostname", "Vendor", "First seen", "Last seen"],
@@ -366,6 +377,8 @@ class MainWindow(QMainWindow):
             button.setChecked(name == key)
         if key == "devices":
             self._load_devices()
+        elif key == "sessions":
+            self._load_sessions()
 
     def _toggle_language(self):
         self.language = "en" if self.language == "ru" else "ru"
@@ -427,7 +440,14 @@ class MainWindow(QMainWindow):
                     if value and self.interface_combo.findText(value) < 0:
                         self.interface_combo.addItem(value)
         elif mode == "nmap":
-            self._log(raw.rstrip(), "warning" if is_error else "normal")
+            for line in raw.splitlines():
+                match = re.search(r"About\s+([0-9.]+)% done; ETC: (.+?) \((.+?) remaining\)", line)
+                if match:
+                    percent = max(0, min(100, int(float(match.group(1)))))
+                    self.scan_progress.setValue(percent)
+                    self._log(f"[NMAP] {percent}% · ETA {match.group(3)} · finish around {match.group(2)}", "info")
+                elif line.strip():
+                    self._log(line.rstrip(), "warning" if is_error else "normal")
         elif mode == "capture":
             self._consume_capture(raw)
         elif mode == "offline":
@@ -444,6 +464,9 @@ class MainWindow(QMainWindow):
             self.live_label.setText("●  IDLE")
             self._log(self.t("capture_stopped") + f" · exit={code}", "success" if code == 0 else "warning")
         else:
+            if mode == "nmap":
+                self.scan_progress.setVisible(False)
+                self.scan_progress.setValue(0)
             self._log(f"Process finished · exit={code}", "success" if code == 0 else "warning")
         if mode == "interfaces" and self.interface_combo.count() == 0:
             self._log("No interfaces reported by TShark.", "warning")
@@ -530,32 +553,21 @@ class MainWindow(QMainWindow):
         self._run_command("tshark", args, "offline")
 
     def _consume_capture(self, raw, source_file=""):
-        for line in raw.splitlines():
-            try:
-                values = next(csv.reader([line], delimiter="\t", quotechar='"'))
-                if len(values) < len(FIELDS):
-                    continue
-                number, stamp, eth_src, eth_dst, ip_src, ip_dst, ip6_src, ip6_dst, protocols, length, info = values[:11]
-                src = ip_src or ip6_src or eth_src
-                dst = ip_dst or ip6_dst or eth_dst
-                protocol = protocols.split(":")[-1] if protocols else "UNKNOWN"
-                row = {"number": int(number) if number.isdigit() else None, "time": stamp,
-                       "src": src, "dst": dst, "protocol": protocol,
-                       "length": int(length) if length.isdigit() else 0,
-                       "info": info[:500], "source_file": source_file}
-                self.store.packet(row)
-                self.store.device(src, eth_src)
-                self.store.device(dst, eth_dst)
-                self.packet_total += 1
-                self.byte_total += row["length"]
-                self._append_packet_row(row)
-                if self.packet_total % 50 == 0:
-                    elapsed = max(0.1, time.monotonic() - (self.started_at or time.monotonic()))
-                    rate = self.packet_total / elapsed
-                    self._log(f"[CAPTURE] {self.packet_total:,} packets · {self.byte_total:,} bytes · {rate:.1f} pkt/s", "info")
-            except (ValueError, csv.Error, IndexError):
-                continue
+        rows = parse_tshark_output(raw, source_file)
+        if not rows:
+            return
+        self.store.packet_many(rows)
+        for row in rows:
+            self.packet_total += 1
+            self.byte_total += row["length"]
+            self._append_packet_row(row)
+        if self.packet_total % 50 < len(rows):
+            elapsed = max(0.1, time.monotonic() - (self.started_at or time.monotonic()))
+            rate = self.packet_total / elapsed
+            self._log(f"[CAPTURE] {self.packet_total:,} packets · {self.byte_total:,} bytes · {rate:.1f} pkt/s", "info")
         self._refresh_metrics()
+        if self.stack.currentIndex() == self.page_names.index("sessions"):
+            self._load_sessions()
 
     def _append_packet_row(self, row):
         for table_name in ("capture_table", "packet_table"):
@@ -603,6 +615,21 @@ class MainWindow(QMainWindow):
                                        row["first_seen"], row["last_seen"]]):
                 self.devices_table.setItem(r, c, QTableWidgetItem(str(value or "")))
 
+    def _load_sessions(self):
+        table = getattr(self, "sessions_table", None)
+        if table is None:
+            return
+        table.setSortingEnabled(False)
+        table.setRowCount(0)
+        for item in self.store.sessions(1000):
+            row = table.rowCount()
+            table.insertRow(row)
+            values = [item["first_seen"], item["src"], item["dst"], item["protocol"],
+                      item["packets"], item["bytes"]]
+            for col, value in enumerate(values):
+                table.setItem(row, col, QTableWidgetItem(str(value if value is not None else "")))
+        table.setSortingEnabled(True)
+
     def _scan_selected_device(self):
         row = self.devices_table.currentRow()
         if row < 0:
@@ -632,6 +659,8 @@ class MainWindow(QMainWindow):
         else:
             args.append("-sn")
         args.append(target)
+        self.scan_progress.setValue(0)
+        self.scan_progress.setVisible(True)
         self._log(f"[NMAP] {self.t('scan_started')} · {target}", "warning")
         self.store.event("scan", f"Nmap scan started: {target}", "warning")
         self._run_command("nmap", args, "nmap")
