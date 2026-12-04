@@ -169,7 +169,7 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(self._make_page(key))
         side.addStretch()
         side.addWidget(QLabel("LOCAL · OFFLINE · NO AI"))
-        outer.addWidget(side)
+        outer.addWidget(sidebar)
 
         content = QVBoxLayout()
         content.setContentsMargins(18, 14, 18, 10)
