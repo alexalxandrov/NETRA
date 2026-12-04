@@ -37,3 +37,9 @@ def test_stream_parser_flushes_final_unterminated_record():
     line = '10\ttime\t\t\t192.0.2.1\t198.51.100.1\t\t\tip:icmp\t64\techo\t\t\t\t'
     assert parser.feed(line, final=True)[0]["protocol"] == "icmp"
     assert parser.buffer == ""
+
+
+def test_epoch_timestamp_is_normalized_to_utc():
+    line = '11\\t1767225600.000000\\t\\t\\t192.0.2.1\\t198.51.100.1\\t\\t\\tip:udp\\t64\\tdns\\t\\t\\t53\\t53000'
+    row = parse_tshark_line(line)
+    assert row["time"] == "2026-01-01T00:00:00.000000+00:00"
