@@ -49,7 +49,7 @@ class TsharkStreamParser:
 
     def feed(self, chunk: str, source_file: str = "", final: bool = False) -> list[dict]:
         self.buffer += chunk
-        parts = self.buffer.split("\\n")
+        parts = self.buffer.split("\n")
         if final:
             complete = parts
             self.buffer = ""
@@ -58,7 +58,7 @@ class TsharkStreamParser:
             self.buffer = parts[-1]
         rows = []
         for line in complete:
-            row = parse_tshark_line(line.rstrip("\\r"), source_file)
+            row = parse_tshark_line(line.rstrip("\r"), source_file)
             if row is not None:
                 rows.append(row)
         return rows
