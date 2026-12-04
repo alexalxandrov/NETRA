@@ -201,14 +201,14 @@ class MainWindow(QMainWindow):
             self.metric_packets = MetricCard(self.t("packets_seen"))
             self.metric_devices = MetricCard(self.t("known_devices"))
             self.metric_networks = MetricCard(self.t("known_networks"))
-            self.metric_events = MetricCard("Events")
+            self.metric_events = MetricCard(self.t("events"))
             for i, card in enumerate([self.metric_packets, self.metric_devices, self.metric_networks, self.metric_events]):
                 cards.addWidget(card, 0, i)
             layout.addLayout(cards)
             intro = QFrame()
             intro.setObjectName("card")
             box = QVBoxLayout(intro)
-            title = QLabel("Observe · Remember · Investigate")
+            title = QLabel(self.t("tagline"))
             title.setStyleSheet("font-size:22px;font-weight:700")
             desc = QLabel(self.t("passive") + "  ·  Local SQLite memory  ·  PCAPNG evidence  ·  Explicit active checks")
             desc.setObjectName("muted")
@@ -284,23 +284,23 @@ class MainWindow(QMainWindow):
             card = QFrame()
             card.setObjectName("card")
             box = QVBoxLayout(card)
-            box.addWidget(QLabel("Offline analysis workspace"))
-            box.addWidget(QLabel("Open a PCAP/PCAPNG file from the Capture page. Original files are never modified."))
+            box.addWidget(QLabel(self.t("offline_workspace")))
+            box.addWidget(QLabel(self.t("offline_desc")))
             layout.addWidget(card)
             layout.addWidget(self._table(["Artifact", "Type", "SHA-256", "Source", "Status"]), 1)
         elif key == "exports":
             card = QFrame()
             card.setObjectName("card")
             box = QVBoxLayout(card)
-            box.addWidget(QLabel("Export profiles"))
+            box.addWidget(QLabel(self.t("export_profiles")))
             for name, detail in [
-                ("MINIMUM", "Inventory, event timeline and aggregate statistics"),
-                ("STANDARD", "Metadata, packets, sessions, scan logs and reports"),
-                ("FULL FORENSIC", "Original captures, all local records, logs and integrity manifest"),
+                ("MINIMUM", self.t("minimum_desc")),
+                ("STANDARD", self.t("standard_desc")),
+                ("FULL FORENSIC", self.t("forensic_desc")),
             ]:
                 row = QHBoxLayout()
                 row.addWidget(QLabel(name + " — " + detail), 1)
-                button = QPushButton("Export JSON")
+                button = QPushButton(self.t("export_json"))
                 button.clicked.connect(lambda checked=False, n=name: self._export_json(n))
                 row.addWidget(button)
                 box.addLayout(row)
@@ -370,14 +370,14 @@ class MainWindow(QMainWindow):
     def _toggle_language(self):
         self.language = "en" if self.language == "ru" else "ru"
         self.settings.setValue("language", self.language)
-        QMessageBox.information(self, "NETRA", "Language saved. Restart NETRA to apply the complete interface translation.")
+        QMessageBox.information(self, "NETRA", self.t("language_restart"))
         self._log("Language changed to " + self.language + " · restart required", "info")
 
     def _set_language(self):
         if hasattr(self, "language_combo"):
             self.language = self.language_combo.currentData()
             self.settings.setValue("language", self.language)
-            QMessageBox.information(self, "NETRA", "Restart NETRA to apply all translated labels.")
+            QMessageBox.information(self, "NETRA", self.t("language_restart"))
 
     def _apply_theme(self):
         theme = self.settings.value("theme", "dark")
