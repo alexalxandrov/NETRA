@@ -23,6 +23,7 @@ from netra.core.database import Store
 from netra.core.i18n import tr
 from netra.core.packet import TsharkStreamParser
 from netra.core.nmap import parse_nmap_xml
+from netra.core.wifi import parse_nmcli_wifi
 from netra.core.targets import validate_target
 from netra.ui.terminal import TerminalPane
 
@@ -116,6 +117,7 @@ class MainWindow(QMainWindow):
         self.capture_path = None
         self.scan = None
         self.nmap_xml_buffer = ""
+        self.wifi_buffer = ""
         self.nmap_target = ""
         self.nmap_kind = "discovery"
         self.nmap_started_at = None
@@ -292,9 +294,15 @@ class MainWindow(QMainWindow):
             if key == "sessions":
                 layout.addWidget(QLabel(self.t("sessions") + " · TCP/UDP conversation history"))
             elif key == "networks":
-                layout.addWidget(QLabel("Wi-Fi discovery requires a supported wireless adapter and a separate wireless capture module."))
+                layout.addWidget(QLabel(self.t("wifi_cache_hint")))
+                wifi_row = QHBoxLayout()
+                wifi_refresh = QPushButton(self.t("refresh_wifi_cache"))
+                wifi_refresh.clicked.connect(self._refresh_wifi_cache)
+                wifi_row.addWidget(wifi_refresh)
+                wifi_row.addStretch()
+                layout.addLayout(wifi_row)
             headers = {
-                "networks": ["SSID", "BSSID", "Channel", "Security", "First seen", "Last seen"],
+                "networks": ["In use", "SSID", "BSSID", "Channel", "Frequency MHz", "Signal %", "Security", "First seen", "Last seen"],
                 "devices": ["IP", "MAC", "Hostname", "Vendor", "OS guess", "First seen", "Last seen"],
                 "services": ["IP", "Protocol", "Port", "State", "Service", "Product", "Version"],
                 "sessions": ["Start", "Source", "Destination", "Protocol", "Packets", "Bytes"],
@@ -396,6 +404,8 @@ class MainWindow(QMainWindow):
             self._load_services()
         elif key == "sessions":
             self._load_sessions()
+        elif key == "networks":
+            self._load_networks()
 
     def _toggle_language(self):
         self.language = "en" if self.language == "ru" else "ru"
@@ -456,6 +466,11 @@ class MainWindow(QMainWindow):
                     value = line.split(")", 1)[1].strip()
                     if value and self.interface_combo.findText(value) < 0:
                         self.interface_combo.addItem(value)
+        elif mode == "wifi":
+            if not is_error:
+                self.wifi_buffer += raw
+            elif raw.strip():
+                self._log(raw.rstrip(), "warning")
         elif mode == "nmap":
             if not is_error:
                 self.nmap_xml_buffer += raw
@@ -487,6 +502,16 @@ class MainWindow(QMainWindow):
             self.live_label.setText("●  IDLE")
             self._log(self.t("capture_stopped") + f" · exit={code}", "success" if code == 0 else "warning")
         else:
+            if mode == "wifi":
+                try:
+                    networks = parse_nmcli_wifi(self.wifi_buffer)
+                    self.store.observe_networks(networks)
+                    self._log(f"[WIFI] Cached observations imported · {len(networks)} BSSIDs · no rescan requested", "success")
+                    self._load_networks()
+                    self._refresh_metrics()
+                except (ValueError, TypeError) as exc:
+                    self._log(f"[WIFI] Could not import cached observations: {exc}", "error")
+                self.wifi_buffer = ""
             if mode == "nmap":
                 self.scan_progress.setVisible(False)
                 self.scan_progress.setValue(0)
@@ -632,7 +657,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "metric_packets"):
             self.metric_packets.set_value(f"{counts['packets']:,}")
             self.metric_devices.set_value(f"{counts['devices']:,}")
-            self.metric_networks.set_value("—")
+            self.metric_networks.set_value(f"{counts['networks']:,}")
             self.metric_events.set_value(f"{counts['events']:,}")
         if hasattr(self, "overview_table"):
             self.overview_table.setRowCount(0)
@@ -654,6 +679,33 @@ class MainWindow(QMainWindow):
             for c, value in enumerate([row["address"], row["mac"], row["hostname"], row["vendor"],
                                        row["os_guess"], row["first_seen"], row["last_seen"]]):
                 self.devices_table.setItem(r, c, QTableWidgetItem(str(value or "")))
+
+    def _load_networks(self):
+        table = getattr(self, "networks_table", None)
+        if table is None:
+            return
+        table.setSortingEnabled(False)
+        table.setRowCount(0)
+        for item in self.store.networks(1000):
+            row = table.rowCount()
+            table.insertRow(row)
+            values = ["●" if item["in_use"] else "", item["ssid"], item["bssid"],
+                      item["channel"], item["frequency"], item["signal"], item["security"],
+                      item["first_seen"], item["last_seen"]]
+            for col, value in enumerate(values):
+                table.setItem(row, col, QTableWidgetItem(str(value if value is not None else "")))
+        table.setSortingEnabled(True)
+
+    def _refresh_wifi_cache(self):
+        if not shutil.which("nmcli"):
+            QMessageBox.warning(self, "NETRA", self.t("not_installed") + ": nmcli")
+            return
+        self.wifi_buffer = ""
+        args = ["-t", "--escape", "yes", "-f",
+                "IN-USE,SSID,BSSID,CHAN,FREQ,SIGNAL,SECURITY",
+                "dev", "wifi", "list", "--rescan", "no"]
+        self._log("[WIFI] Reading NetworkManager cache only · active rescan disabled", "info")
+        self._run_command("nmcli", args, "wifi")
 
     def _load_services(self):
         table = getattr(self, "services_table", None)
