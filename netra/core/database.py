@@ -48,7 +48,7 @@ class Store:
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL,
-                protocol TEXT NOT NULL, src_port INTEGER, dst_port INTEGER,
+                protocol TEXT NOT NULL, src_port INTEGER NOT NULL DEFAULT -1, dst_port INTEGER NOT NULL DEFAULT -1,
                 first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
                 packets INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(src,dst,protocol,src_port,dst_port)
@@ -81,7 +81,8 @@ class Store:
             src, dst = row.get("src", ""), row.get("dst", "")
             protocol = row.get("protocol", "UNKNOWN")
             length = max(0, int(row.get("length") or 0))
-            sp, dp = row.get("src_port"), row.get("dst_port")
+            sp = row.get("src_port") if row.get("src_port") is not None else -1
+            dp = row.get("dst_port") if row.get("dst_port") is not None else -1
             packets.append((stamp, row.get("number"), src, dst, protocol, length,
                             row.get("info", ""), row.get("source_file", ""), sp, dp))
             for address, mac in ((src, row.get("src_mac", "")), (dst, row.get("dst_mac", ""))):
