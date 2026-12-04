@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 import re
 import shutil
 import time
@@ -121,7 +122,8 @@ class MainWindow(QMainWindow):
         self.nmap_target = ""
         self.nmap_kind = "discovery"
         self.nmap_started_at = None
-        self.capture_dir = Path.home() / ".local" / "share" / "netra" / "captures"
+        data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+        self.capture_dir = data_home / "netra" / "captures"
         self.capture_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = self.capture_dir.parent / "netra.log"
         self.capture_active = False
