@@ -59,6 +59,12 @@ class Store:
             CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(last_seen);
             CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
             """)
+            # Forward-compatible migration for databases created by early NETRA builds.
+            packet_columns = {row["name"] for row in db.execute("PRAGMA table_info(packets)")}
+            if "src_port" not in packet_columns:
+                db.execute("ALTER TABLE packets ADD COLUMN src_port INTEGER")
+            if "dst_port" not in packet_columns:
+                db.execute("ALTER TABLE packets ADD COLUMN dst_port INTEGER")
 
     def event(self, kind: str, summary: str, severity: str = "info", details: str = "{}"):
         now = datetime.now(timezone.utc).isoformat()
