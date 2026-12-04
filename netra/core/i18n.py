@@ -67,6 +67,7 @@ def tr(key: str, language: str = "ru") -> str:
 
 
 TEXT["en"].update({
+    "refresh_wifi_cache": "Refresh cached Wi-Fi", "wifi_cache_hint": "Reads NetworkManager's existing scan cache only; does not initiate a scan.",
     "events": "Events", "tagline": "Observe · Remember · Investigate",
     "offline_workspace": "Offline analysis workspace",
     "offline_desc": "Open a PCAP/PCAPNG file from the Capture page. Original files are never modified.",
@@ -77,6 +78,7 @@ TEXT["en"].update({
     "language_restart": "Restart NETRA to apply the complete interface translation.",
 })
 TEXT["ru"].update({
+    "refresh_wifi_cache": "Обновить кэш Wi-Fi", "wifi_cache_hint": "Читает существующий кэш NetworkManager; новый радиоэфирный поиск не запускается.",
     "events": "События", "tagline": "Наблюдать · Запоминать · Исследовать",
     "offline_workspace": "Офлайн-лаборатория анализа",
     "offline_desc": "Откройте PCAP/PCAPNG на странице захвата. Исходные файлы не изменяются.",
