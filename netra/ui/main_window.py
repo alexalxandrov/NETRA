@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from netra.core.database import Store
 from netra.core.i18n import tr
-from netra.core.packet import parse_tshark_output
+from netra.core.packet import parse_tshark_line
 from netra.core.targets import validate_target
 from netra.ui.terminal import TerminalPane
 
@@ -80,6 +80,14 @@ FIELDS = ["frame.number", "frame.time", "eth.src", "eth.dst", "ip.src", "ip.dst"
           "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport"]
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class MetricCard(QFrame):
     def __init__(self, title: str, value: str = "0"):
         super().__init__()
@@ -112,6 +120,7 @@ class MainWindow(QMainWindow):
         self.capture_active = False
         self.packet_total = 0
         self.byte_total = 0
+        self.capture_buffer = ""
         self.started_at = None
         self.setWindowTitle("NETRA — Network Observatory")
         self.resize(1440, 920)
@@ -448,13 +457,16 @@ class MainWindow(QMainWindow):
                     self._log(f"[NMAP] {percent}% · ETA {match.group(3)} · finish around {match.group(2)}", "info")
                 elif line.strip():
                     self._log(line.rstrip(), "warning" if is_error else "normal")
-        elif mode == "capture":
-            self._consume_capture(raw)
-        elif mode == "offline":
-            self._consume_capture(raw, source_file=self.offline_file)
+        elif mode in ("capture", "offline"):
+            if is_error:
+                if raw.strip():
+                    self._log(raw.rstrip(), "warning")
+            else:
+                self._consume_capture(raw, source_file=self.offline_file if mode == "offline" else "")
 
     def _process_finished(self, proc, mode, code):
         if mode in ("capture", "offline"):
+            self._consume_capture("", source_file=self.offline_file if mode == "offline" else "", final=True)
             if mode == "capture" and self.recorder and self.recorder.state() != QProcess.ProcessState.NotRunning:
                 self.recorder.terminate()
             self.capture_active = False
@@ -488,6 +500,7 @@ class MainWindow(QMainWindow):
             return
         self.packet_total = 0
         self.byte_total = 0
+        self.capture_buffer = ""
         self.capture_active = True
         self.started_at = time.monotonic()
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -545,15 +558,35 @@ class MainWindow(QMainWindow):
                                                "Captures (*.pcap *.pcapng *.cap);;All files (*)")
         if not path:
             return
+        if self.capture_active:
+            QMessageBox.warning(self, "NETRA", "Stop live capture before opening an offline file.")
+            return
         self.offline_file = path
+        self.capture_buffer = ""
+        self.packet_total = 0
+        self.byte_total = 0
         args = ["-n", "-r", path, "-T", "fields", "-E", "separator=\t", "-E", "quote=d"]
         for field in FIELDS:
             args.extend(["-e", field])
         self._log(f"[OFFLINE] {self.t('offline_loaded')}: {path}", "success")
         self._run_command("tshark", args, "offline")
 
-    def _consume_capture(self, raw, source_file=""):
-        rows = parse_tshark_output(raw, source_file)
+    def _consume_capture(self, raw, source_file="", final=False):
+        self.capture_buffer += raw
+        parts = self.capture_buffer.split("\\n")
+        if final:
+            lines = parts
+            self.capture_buffer = ""
+        else:
+            lines = parts[:-1]
+            self.capture_buffer = parts[-1]
+        rows = []
+        for line in lines:
+            line = line.rstrip("\\r")
+            if line:
+                row = parse_tshark_line(line, source_file)
+                if row is not None:
+                    rows.append(row)
         if not rows:
             return
         self.store.packet_many(rows)
@@ -675,11 +708,11 @@ class MainWindow(QMainWindow):
             with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 for source in [Path(self.store.path), self.log_path]:
                     if source.exists():
-                        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                        digest = sha256_file(source)
                         archive.write(source, source.name)
                         manifest.append({"file": source.name, "sha256": digest, "bytes": source.stat().st_size})
                 for source in sorted(self.capture_dir.glob("*.pcapng")):
-                    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                    digest = sha256_file(source)
                     archive.write(source, "captures/" + source.name)
                     manifest.append({"file": "captures/" + source.name, "sha256": digest, "bytes": source.stat().st_size})
                 archive.writestr("manifest.json", json.dumps({"created_at": time.time(), "files": manifest}, indent=2))
