@@ -1,0 +1,23 @@
+from netra.core.database import Store
+
+
+def test_packet_batch_persists_packets_devices_and_sessions(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    store.packet_many([
+        {"time":"2026-01-01T00:00:00Z","number":1,"src":"192.0.2.1","dst":"198.51.100.2",
+         "protocol":"tcp","length":60,"src_mac":"aa:bb","src_port":1234,"dst_port":443},
+        {"time":"2026-01-01T00:00:01Z","number":2,"src":"192.0.2.1","dst":"198.51.100.2",
+         "protocol":"tcp","length":70,"src_mac":"aa:bb","src_port":1234,"dst_port":443},
+    ])
+    assert store.counts() == {"packets":2,"devices":2,"events":0,"sessions":1}
+    session = store.sessions()[0]
+    assert session["packets"] == 2
+    assert session["bytes"] == 130
+    assert store.devices()[0]["mac"] == "aa:bb"
+
+
+def test_event_and_checkpoint(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    store.event("capture", "started")
+    assert store.events()[0]["summary"] == "started"
+    store.checkpoint()
