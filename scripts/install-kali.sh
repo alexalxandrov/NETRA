@@ -10,12 +10,18 @@ if ! command -v apt-get >/dev/null 2>&1; then
 fi
 
 sudo apt-get update
-sudo apt-get install -y python3 python3-venv python3-pyside6.qtwidgets python3-pyside6.qtcore tshark wireshark-common nmap
+sudo apt-get install -y python3 python3-venv python3-pyside6.qtwidgets python3-pyside6.qtcore python3-setuptools python3-wheel tshark wireshark-common nmap
 
 python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install --no-deps -e .
+python -m pip install --no-build-isolation --no-deps -e .
+
+install -d "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
+sed "s|^Exec=netra$|Exec=\"$ROOT/.venv/bin/netra\"|" data/netra.desktop > "$HOME/.local/share/applications/netra.desktop"
+install -m 0644 data/icons/hicolor/scalable/apps/netra.svg "$HOME/.local/share/icons/hicolor/scalable/apps/netra.svg"
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$HOME/.local/share/applications" || true
+fi
 
 echo
 echo "NETRA installed in the project virtual environment."
