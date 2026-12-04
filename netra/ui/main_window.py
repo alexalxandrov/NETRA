@@ -434,7 +434,7 @@ class MainWindow(QMainWindow):
             self.terminal.append(line, level)
         try:
             with self.log_path.open("a", encoding="utf-8") as log:
-                log.write(line + "\\n")
+                log.write(line + "\n")
         except OSError:
             pass
 
