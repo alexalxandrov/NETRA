@@ -66,6 +66,13 @@ class Store:
                 exit_code INTEGER NOT NULL, hosts_up INTEGER NOT NULL DEFAULT 0,
                 services_found INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS networks (
+                id INTEGER PRIMARY KEY, bssid TEXT NOT NULL UNIQUE, ssid TEXT,
+                channel INTEGER, frequency INTEGER, signal INTEGER, security TEXT,
+                in_use INTEGER NOT NULL DEFAULT 0,
+                first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'nmcli-cache'
+            );
             CREATE INDEX IF NOT EXISTS idx_packets_ts ON packets(ts);
             CREATE INDEX IF NOT EXISTS idx_packets_src ON packets(src);
             CREATE INDEX IF NOT EXISTS idx_packets_dst ON packets(dst);
@@ -154,6 +161,7 @@ class Store:
                 "devices": db.execute("SELECT COUNT(*) FROM devices").fetchone()[0],
                 "events": db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
                 "sessions": db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
+                "networks": db.execute("SELECT COUNT(*) FROM networks").fetchone()[0],
             }
 
     def recent_packets(self, limit: int = 500):
@@ -218,6 +226,27 @@ class Store:
     def scan_runs(self, limit: int = 100):
         with self.connect() as db:
             return db.execute("SELECT * FROM scan_runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    def observe_networks(self, rows: list[dict]):
+        if not rows:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            db.executemany("""INSERT INTO networks
+                (bssid,ssid,channel,frequency,signal,security,in_use,first_seen,last_seen,source)
+                VALUES(?,?,?,?,?,?,?,?,?,'nmcli-cache')
+                ON CONFLICT(bssid) DO UPDATE SET
+                ssid=excluded.ssid,channel=excluded.channel,frequency=excluded.frequency,
+                signal=excluded.signal,security=excluded.security,in_use=excluded.in_use,
+                last_seen=excluded.last_seen""",
+                [(row["bssid"],row.get("ssid",""),row.get("channel"),row.get("frequency"),
+                  row.get("signal"),row.get("security",""),int(bool(row.get("in_use"))),now,now)
+                 for row in rows])
+
+    def networks(self, limit: int = 1000):
+        with self.connect() as db:
+            return db.execute("SELECT * FROM networks ORDER BY in_use DESC,last_seen DESC LIMIT ?",
+                              (limit,)).fetchall()
 
     def events(self, limit: int = 100):
         with self.connect() as db:
