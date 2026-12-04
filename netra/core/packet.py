@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-from typing import Iterable
 
 FIELDS = [
     "frame.number", "frame.time", "eth.src", "eth.dst", "ip.src", "ip.dst",
@@ -41,3 +40,28 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
 def parse_tshark_output(raw: str, source_file: str = "") -> list[dict]:
     return [row for line in raw.splitlines()
             if (row := parse_tshark_line(line, source_file)) is not None]
+
+
+class TsharkStreamParser:
+    """Preserve partial records across asynchronous QProcess output chunks."""
+    def __init__(self):
+        self.buffer = ""
+
+    def feed(self, chunk: str, source_file: str = "", final: bool = False) -> list[dict]:
+        self.buffer += chunk
+        parts = self.buffer.split("\\n")
+        if final:
+            complete = parts
+            self.buffer = ""
+        else:
+            complete = parts[:-1]
+            self.buffer = parts[-1]
+        rows = []
+        for line in complete:
+            row = parse_tshark_line(line.rstrip("\\r"), source_file)
+            if row is not None:
+                rows.append(row)
+        return rows
+
+    def reset(self):
+        self.buffer = ""
