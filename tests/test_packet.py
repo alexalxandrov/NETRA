@@ -25,15 +25,15 @@ def test_ignores_malformed_and_empty_records():
 
 def test_stream_parser_handles_split_records():
     parser = TsharkStreamParser()
-    line = '9\\ttime\\taa:bb\\t11:22\\t192.0.2.1\\t198.51.100.1\\t\\t\\tip:tcp\\t60\\tSYN\\t1234\\t443\\t\\t'
+    line = '9\ttime\taa:bb\t11:22\t192.0.2.1\t198.51.100.1\t\t\tip:tcp\t60\tSYN\t1234\t443\t\t'
     assert parser.feed(line[:24]) == []
-    rows = parser.feed(line[24:] + "\\n")
+    rows = parser.feed(line[24:] + "\n")
     assert len(rows) == 1
     assert rows[0]["src"] == "192.0.2.1"
 
 
 def test_stream_parser_flushes_final_unterminated_record():
     parser = TsharkStreamParser()
-    line = '10\\ttime\\t\\t\\t192.0.2.1\\t198.51.100.1\\t\\t\\tip:icmp\\t64\\techo\\t\\t\\t\\t'
+    line = '10\ttime\t\t\t192.0.2.1\t198.51.100.1\t\t\tip:icmp\t64\techo\t\t\t\t'
     assert parser.feed(line, final=True)[0]["protocol"] == "icmp"
     assert parser.buffer == ""
