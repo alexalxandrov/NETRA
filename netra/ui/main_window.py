@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
 import shutil
 import time
+import zipfile
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QProcess, QSettings, QTimer
@@ -96,7 +100,12 @@ class MainWindow(QMainWindow):
         self.language = self.settings.value("language", "ru")
         self.store = Store()
         self.capture = None
+        self.recorder = None
+        self.capture_path = None
         self.scan = None
+        self.capture_dir = Path.home() / ".local" / "share" / "netra" / "captures"
+        self.capture_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = self.capture_dir.parent / "netra.log"
         self.capture_active = False
         self.packet_total = 0
         self.byte_total = 0
@@ -107,6 +116,9 @@ class MainWindow(QMainWindow):
         self._build()
         self._apply_theme()
         self._refresh_metrics()
+        self._log("╔══════════════════════════════════════════════════════════════╗", "info")
+        self._log("║  N E T R A   /   NETWORK ENVIRONMENT OBSERVATORY            ║", "success")
+        self._log("╚══════════════════════════════════════════════════════════════╝", "info")
         self._log("NETRA 0.1.0 · local workspace initialized", "success")
 
     def t(self, key):
@@ -349,8 +361,8 @@ class MainWindow(QMainWindow):
     def _toggle_language(self):
         self.language = "en" if self.language == "ru" else "ru"
         self.settings.setValue("language", self.language)
-        QMessageBox.information(self, "NETRA", self.t("language_saved"))
-        self._log("Language changed to " + self.language, "info")
+        QMessageBox.information(self, "NETRA", "Language saved. Restart NETRA to apply the complete interface translation.")
+        self._log("Language changed to " + self.language + " · restart required", "info")
 
     def _set_language(self):
         if hasattr(self, "language_combo"):
@@ -366,9 +378,15 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(LIGHT_QSS if theme == "light" else DARK_QSS)
 
     def _log(self, text, level="normal"):
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{stamp}] {text}"
         if hasattr(self, "terminal"):
-            stamp = time.strftime("%H:%M:%S")
-            self.terminal.append(f"[{stamp}] {text}", level)
+            self.terminal.append(line, level)
+        try:
+            with self.log_path.open("a", encoding="utf-8") as log:
+                log.write(line + "\\n")
+        except OSError:
+            pass
 
     def _refresh_interfaces(self):
         if not shutil.which("tshark"):
@@ -408,6 +426,8 @@ class MainWindow(QMainWindow):
 
     def _process_finished(self, proc, mode, code):
         if mode in ("capture", "offline"):
+            if mode == "capture" and self.recorder and self.recorder.state() != QProcess.ProcessState.NotRunning:
+                self.recorder.terminate()
             self.capture_active = False
             self.start_button.setEnabled(True)
             self.stop_button.setEnabled(False)
@@ -438,6 +458,19 @@ class MainWindow(QMainWindow):
         self.byte_total = 0
         self.capture_active = True
         self.started_at = time.monotonic()
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.capture_path = self.capture_dir / f"capture-{stamp}.pcapng"
+        if shutil.which("dumpcap"):
+            self.recorder = QProcess(self)
+            self.recorder.setProgram("dumpcap")
+            self.recorder.setArguments(["-i", interface, "-w", str(self.capture_path)])
+            self.recorder.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+            self.recorder.readyReadStandardError.connect(self._recorder_output)
+            self.recorder.finished.connect(lambda code, status: self._log(f"[PCAPNG] recorder stopped · exit={code} · {self.capture_path}", "success" if code == 0 else "warning"))
+            self.recorder.start()
+            self._log(f"[PCAPNG] writing original packets to {self.capture_path}", "success")
+        else:
+            self._log("dumpcap not found · decoded metadata only; install wireshark-common to retain PCAPNG originals", "warning")
         self.capture = QProcess(self)
         self.capture.setProgram("tshark")
         self.capture.setArguments(self._capture_args(interface))
@@ -453,13 +486,24 @@ class MainWindow(QMainWindow):
         self._log(f"[CAPTURE] {self.t('capture_started')} · interface={interface}", "success")
         self.store.event("capture", "Live capture started")
 
+    def _recorder_output(self):
+        if not self.recorder:
+            return
+        raw = bytes(self.recorder.readAllStandardError()).decode(errors="replace").strip()
+        if raw:
+            self._log("[DUMPCAP] " + raw, "muted")
+
     def _stop_capture(self):
         if self.capture and self.capture.state() != QProcess.ProcessState.NotRunning:
             self.capture.terminate()
             if not self.capture.waitForFinished(1500):
                 self.capture.kill()
-            self.store.event("capture", "Live capture stopped")
-            self._log(self.t("capture_stopped"), "warning")
+        if self.recorder and self.recorder.state() != QProcess.ProcessState.NotRunning:
+            self.recorder.terminate()
+            if not self.recorder.waitForFinished(1500):
+                self.recorder.kill()
+        self.store.event("capture", "Live capture stopped")
+        self._log(self.t("capture_stopped"), "warning")
 
     def _open_capture(self):
         if not shutil.which("tshark"):
@@ -576,19 +620,36 @@ class MainWindow(QMainWindow):
         self._run_command("nmap", args, "nmap")
 
     def _export_json(self, profile):
-        path, _ = QFileDialog.getSaveFileName(self, "Export NETRA archive", f"netra-{profile.lower().replace(' ', '-')}.json",
-                                               "JSON (*.json)")
+        if profile == "FULL FORENSIC":
+            path, _ = QFileDialog.getSaveFileName(self, "Export full NETRA archive", "netra-full-forensic.zip", "ZIP archive (*.zip)")
+            if not path:
+                return
+            manifest = []
+            with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for source in [Path(self.store.path), self.log_path]:
+                    if source.exists():
+                        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                        archive.write(source, source.name)
+                        manifest.append({"file": source.name, "sha256": digest, "bytes": source.stat().st_size})
+                for source in sorted(self.capture_dir.glob("*.pcapng")):
+                    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                    archive.write(source, "captures/" + source.name)
+                    manifest.append({"file": "captures/" + source.name, "sha256": digest, "bytes": source.stat().st_size})
+                archive.writestr("manifest.json", json.dumps({"created_at": time.time(), "files": manifest}, indent=2))
+            self._log(f"[EXPORT] FULL FORENSIC archive written: {path}", "success")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export NETRA data", f"netra-{profile.lower()}.json", "JSON (*.json)")
         if not path:
             return
-        import json
         data = {"profile": profile, "exported_at": time.time(), "counts": self.store.counts(),
-                "packets": [dict(r) for r in self.store.recent_packets(100000)],
                 "devices": [dict(r) for r in self.store.devices()]}
+        if profile == "STANDARD":
+            data["packets"] = [dict(r) for r in self.store.recent_packets(100000)]
         Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         self._log(f"[EXPORT] {profile} archive written: {path}", "success")
 
     def closeEvent(self, event):
-        for proc in (self.capture, self.scan):
+        for proc in (self.capture, self.recorder, self.scan):
             if proc and proc.state() != QProcess.ProcessState.NotRunning:
                 proc.terminate()
                 if not proc.waitForFinished(1000):
