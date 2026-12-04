@@ -7,7 +7,7 @@ import re
 import shutil
 import time
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QProcess, QSettings, QTimer
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from netra.core.database import Store
 from netra.core.i18n import tr
 from netra.core.packet import TsharkStreamParser
+from netra.core.nmap import parse_nmap_xml
 from netra.core.targets import validate_target
 from netra.ui.terminal import TerminalPane
 
@@ -114,6 +115,10 @@ class MainWindow(QMainWindow):
         self.recorder = None
         self.capture_path = None
         self.scan = None
+        self.nmap_xml_buffer = ""
+        self.nmap_target = ""
+        self.nmap_kind = "discovery"
+        self.nmap_started_at = None
         self.capture_dir = Path.home() / ".local" / "share" / "netra" / "captures"
         self.capture_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = self.capture_dir.parent / "netra.log"
@@ -158,7 +163,7 @@ class MainWindow(QMainWindow):
         self.nav = {}
         self.stack = QStackedWidget()
         self.page_names = ["overview", "capture", "packets", "networks", "devices",
-                           "sessions", "forensics", "exports", "settings"]
+                           "services", "sessions", "forensics", "exports", "settings"]
         for key in self.page_names:
             button = QPushButton(self.t(key))
             button.setObjectName("nav")
@@ -283,14 +288,15 @@ class MainWindow(QMainWindow):
             self.packet_table = self._table(["#", self.t("time"), self.t("source"), self.t("destination"),
                                              self.t("protocol"), self.t("length"), "Info"])
             layout.addWidget(self.packet_table, 1)
-        elif key in ("networks", "devices", "sessions"):
+        elif key in ("networks", "devices", "services", "sessions"):
             if key == "sessions":
                 layout.addWidget(QLabel(self.t("sessions") + " · TCP/UDP conversation history"))
             elif key == "networks":
                 layout.addWidget(QLabel("Wi-Fi discovery requires a supported wireless adapter and a separate wireless capture module."))
             headers = {
                 "networks": ["SSID", "BSSID", "Channel", "Security", "First seen", "Last seen"],
-                "devices": ["IP", "MAC", "Hostname", "Vendor", "First seen", "Last seen"],
+                "devices": ["IP", "MAC", "Hostname", "Vendor", "OS guess", "First seen", "Last seen"],
+                "services": ["IP", "Protocol", "Port", "State", "Service", "Product", "Version"],
                 "sessions": ["Start", "Source", "Destination", "Protocol", "Packets", "Bytes"],
             }
             table = self._table(headers[key])
@@ -386,6 +392,8 @@ class MainWindow(QMainWindow):
             button.setChecked(name == key)
         if key == "devices":
             self._load_devices()
+        elif key == "services":
+            self._load_services()
         elif key == "sessions":
             self._load_sessions()
 
@@ -449,14 +457,17 @@ class MainWindow(QMainWindow):
                     if value and self.interface_combo.findText(value) < 0:
                         self.interface_combo.addItem(value)
         elif mode == "nmap":
-            for line in raw.splitlines():
-                match = re.search(r"About\s+([0-9.]+)% done; ETC: (.+?) \((.+?) remaining\)", line)
-                if match:
-                    percent = max(0, min(100, int(float(match.group(1)))))
-                    self.scan_progress.setValue(percent)
-                    self._log(f"[NMAP] {percent}% · ETA {match.group(3)} · finish around {match.group(2)}", "info")
-                elif line.strip():
-                    self._log(line.rstrip(), "warning" if is_error else "normal")
+            if not is_error:
+                self.nmap_xml_buffer += raw
+            else:
+                for line in raw.splitlines():
+                    match = re.search(r"About\s+([0-9.]+)% done; ETC: (.+?) \((.+?) remaining\)", line)
+                    if match:
+                        percent = max(0, min(100, int(float(match.group(1)))))
+                        self.scan_progress.setValue(percent)
+                        self._log(f"[NMAP] {percent}% · ETA {match.group(3)} · finish around {match.group(2)}", "info")
+                    elif line.strip():
+                        self._log(line.rstrip(), "warning")
         elif mode in ("capture", "offline"):
             if is_error:
                 if raw.strip():
@@ -479,6 +490,16 @@ class MainWindow(QMainWindow):
             if mode == "nmap":
                 self.scan_progress.setVisible(False)
                 self.scan_progress.setValue(0)
+                try:
+                    hosts = parse_nmap_xml(self.nmap_xml_buffer)
+                    summary = self.store.record_nmap_results(
+                        self.nmap_target, self.nmap_kind, hosts, code, self.nmap_started_at)
+                    self._log(f"[NMAP] Inventory stored · {summary['hosts']} hosts · {summary['services']} services", "success")
+                    self._load_devices()
+                    self._load_services()
+                except (ValueError, TypeError) as exc:
+                    self._log(f"[NMAP] Could not import scan results: {exc}", "error")
+                self.nmap_xml_buffer = ""
             self._log(f"Process finished · exit={code}", "success" if code == 0 else "warning")
         if mode == "interfaces" and self.interface_combo.count() == 0:
             self._log("No interfaces reported by TShark.", "warning")
@@ -631,8 +652,23 @@ class MainWindow(QMainWindow):
             r = self.devices_table.rowCount()
             self.devices_table.insertRow(r)
             for c, value in enumerate([row["address"], row["mac"], row["hostname"], row["vendor"],
-                                       row["first_seen"], row["last_seen"]]):
+                                       row["os_guess"], row["first_seen"], row["last_seen"]]):
                 self.devices_table.setItem(r, c, QTableWidgetItem(str(value or "")))
+
+    def _load_services(self):
+        table = getattr(self, "services_table", None)
+        if table is None:
+            return
+        table.setSortingEnabled(False)
+        table.setRowCount(0)
+        for item in self.store.services(2000):
+            row = table.rowCount()
+            table.insertRow(row)
+            values = [item["address"], item["protocol"], item["port"], item["state"],
+                      item["name"], item["product"], item["version"]]
+            for col, value in enumerate(values):
+                table.setItem(row, col, QTableWidgetItem(str(value if value is not None else "")))
+        table.setSortingEnabled(True)
 
     def _load_sessions(self):
         table = getattr(self, "sessions_table", None)
@@ -672,7 +708,7 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             self._log(self.t("scan_cancelled"), "warning")
             return
-        args = ["-n", "-v", "--stats-every", "2s"]
+        args = ["-n", "-v", "--stats-every", "2s", "-oX", "-"]
         if service:
             args.extend(["-sV", "--top-ports", "100"])
         else:
@@ -680,6 +716,10 @@ class MainWindow(QMainWindow):
         args.append(target)
         self.scan_progress.setValue(0)
         self.scan_progress.setVisible(True)
+        self.nmap_xml_buffer = ""
+        self.nmap_target = target
+        self.nmap_kind = "service" if service else "discovery"
+        self.nmap_started_at = datetime.now(timezone.utc).isoformat()
         self._log(f"[NMAP] {self.t('scan_started')} · {target}", "warning")
         self.store.event("scan", f"Nmap scan started: {target}", "warning")
         self._run_command("nmap", args, "nmap")
