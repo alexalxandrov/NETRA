@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import deque
+
 import csv
 import hashlib
 import json
@@ -12,17 +14,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QProcess, QSettings, QTimer
-from PySide6.QtGui import QAction, QFont
+from PySide6.QtGui import QAction, QFont, QBrush, QColor
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QStackedWidget, QTableWidget, QTableWidgetItem, QHeaderView,
     QComboBox, QFileDialog, QMessageBox, QLineEdit, QFormLayout, QDockWidget,
-    QGridLayout, QProgressBar, QTabWidget, QDialog, QDialogButtonBox, QSpinBox,
+    QGridLayout, QProgressBar, QTabWidget, QDialog, QDialogButtonBox, QSpinBox, QCheckBox,
 )
 
 from netra.core.database import Store
 from netra.core.i18n import tr
-from netra.core.packet import TsharkStreamParser
+from netra.core.packet import TsharkStreamParser, classify_packet, parse_tshark_interfaces
 from netra.core.nmap import parse_nmap_xml
 from netra.core.wifi import parse_nmcli_wifi
 from netra.core.targets import validate_target
@@ -79,8 +81,9 @@ QStatusBar { background:#e7edf3; color:#61758a; }
 """
 
 FIELDS = ["frame.number", "frame.time_epoch", "eth.src", "eth.dst", "ip.src", "ip.dst",
-          "ipv6.src", "ipv6.dst", "frame.protocols", "frame.len", "frame.info",
-          "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport"]
+          "ipv6.src", "ipv6.dst", "frame.protocols", "frame.len", "_ws.col.info",
+          "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport",
+          "arp.src.proto_ipv4", "arp.src.hw_mac", "arp.dst.proto_ipv4", "arp.dst.hw_mac"]
 
 
 def sha256_file(path: Path) -> str:
@@ -124,12 +127,21 @@ class MainWindow(QMainWindow):
         data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
         self.capture_dir = data_home / "netra" / "captures"
         self.capture_dir.mkdir(parents=True, exist_ok=True)
+        self.export_dir = self.capture_dir.parent / "exports"
+        self.export_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = self.capture_dir.parent / "netra.log"
         self.capture_active = False
         self.packet_total = 0
         self.byte_total = 0
         self.packet_stream = TsharkStreamParser()
         self.started_at = None
+        self.pending_packet_rows = deque(maxlen=5000)
+        self.packet_ui_timer = QTimer(self)
+        self.packet_ui_timer.setInterval(150)
+        self.packet_ui_timer.timeout.connect(self._flush_packet_ui)
+        self.metrics_refresh_timer = QTimer(self)
+        self.metrics_refresh_timer.setInterval(1000)
+        self.metrics_refresh_timer.timeout.connect(self._refresh_live_views)
         self.setWindowTitle("NETRA — Network Observatory")
         self.resize(1440, 920)
         self.setMinimumSize(1100, 720)
@@ -235,6 +247,13 @@ class MainWindow(QMainWindow):
             box.addWidget(title)
             box.addWidget(desc)
             layout.addWidget(intro)
+            event_clear_row = QHBoxLayout()
+            event_clear_row.addStretch()
+            event_clear_button = QPushButton(self.t("clear_events"))
+            event_clear_button.setObjectName("danger")
+            event_clear_button.clicked.connect(lambda: self._clear_section("overview"))
+            event_clear_row.addWidget(event_clear_button)
+            layout.addLayout(event_clear_row)
             self.overview_table = self._table([self.t("time_col"), self.t("event_col"), self.t("severity"), self.t("details")])
             layout.addWidget(self.overview_table, 1)
         elif key == "capture":
@@ -242,6 +261,9 @@ class MainWindow(QMainWindow):
             card.setObjectName("card")
             form = QVBoxLayout(card)
             form.addWidget(QLabel(self.t("capture_hint")))
+            self.passive_discovery_check = QCheckBox(self.t("passive_discovery"))
+            self.passive_discovery_check.setChecked(True)
+            form.addWidget(self.passive_discovery_check)
             row = QHBoxLayout()
             self.interface_combo = QComboBox()
             self.refresh_button = QPushButton(self.t("refresh"))
@@ -288,6 +310,9 @@ class MainWindow(QMainWindow):
                                           self.t("protocol_col"), self.t("length"), self.t("info")]), 1)
             self.capture_table = layout.itemAt(1).widget()
         elif key == "packets":
+            packet_legend = QLabel(self.t("packet_highlight_legend"))
+            packet_legend.setObjectName("muted")
+            layout.addWidget(packet_legend)
             self.packet_table = self._table(["#", self.t("time"), self.t("source"), self.t("destination"),
                                              self.t("protocol_col"), self.t("length"), self.t("info")])
             layout.addWidget(self.packet_table, 1)
@@ -373,6 +398,23 @@ class MainWindow(QMainWindow):
             form.addRow(self.t("database"), QLabel(self.store.path))
             layout.addWidget(card)
             layout.addStretch()
+        if key in ("capture", "packets", "networks", "devices", "services", "sessions", "forensics", "exports"):
+            clear_row = QHBoxLayout()
+            clear_row.addStretch()
+            clear_button = QPushButton(self.t("clear_section"))
+            clear_button.setObjectName("danger")
+            clear_button.clicked.connect(lambda checked=False, section=key: self._clear_section(section))
+            clear_row.addWidget(clear_button)
+            layout.insertLayout(0, clear_row)
+        elif key == "settings":
+            clear_row = QHBoxLayout()
+            clear_row.addStretch()
+            clear_button = QPushButton(self.t("clear_all_data"))
+            clear_button.setObjectName("danger")
+            clear_button.clicked.connect(self._clear_all_data)
+            clear_row.addWidget(clear_button)
+            layout.insertLayout(0, clear_row)
+
         return page
 
     def _table(self, headers):
@@ -479,6 +521,7 @@ class MainWindow(QMainWindow):
         if not shutil.which("tshark"):
             QMessageBox.warning(self, "NETRA", self.t("not_installed") + ": tshark")
             return
+        self.interface_combo.clear()
         self._run_command("tshark", ["-D"], "interfaces")
 
     def _process_error(self, proc, mode, error):
@@ -513,11 +556,9 @@ class MainWindow(QMainWindow):
     def _process_output(self, proc, mode, is_error):
         raw = bytes(proc.readAllStandardError() if is_error else proc.readAllStandardOutput()).decode(errors="replace")
         if mode == "interfaces":
-            for line in raw.splitlines():
-                if ")" in line:
-                    value = line.split(")", 1)[1].strip()
-                    if value and self.interface_combo.findText(value) < 0:
-                        self.interface_combo.addItem(value)
+            for value in parse_tshark_interfaces(raw):
+                if value and self.interface_combo.findText(value) < 0:
+                    self.interface_combo.addItem(value)
         elif mode == "wifi":
             if not is_error:
                 self.wifi_buffer += raw
@@ -604,6 +645,7 @@ class MainWindow(QMainWindow):
         self.packet_total = 0
         self.byte_total = 0
         self.packet_stream.reset()
+        self.pending_packet_rows.clear()
         self.capture_active = True
         self.started_at = time.monotonic()
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -628,6 +670,8 @@ class MainWindow(QMainWindow):
         self._log(f"[PCAPNG] TShark is retaining original packets: {self.capture_path}", "success")
         self._log(f"[CAPTURE] {self.t('capture_started')} · interface={interface}", "success")
         self.store.event("capture", "Live capture started")
+        if self.passive_discovery_check.isChecked():
+            self._log("[DISCOVERY] Passive ARP discovery enabled. No probes are sent; capture stays active until manually stopped or TShark exits.", "success")
 
     def _stop_capture(self):
         if self.capture and self.capture.state() != QProcess.ProcessState.NotRunning:
@@ -668,35 +712,90 @@ class MainWindow(QMainWindow):
         if not rows:
             return
         self.store.packet_many(rows)
-        for row in rows:
-            self.packet_total += 1
-            self.byte_total += row["length"]
-            self._append_packet_row(row)
-        if self.packet_total % 50 < len(rows):
+        if self.passive_discovery_check.isChecked():
+            identified = self.store.observe_arp_devices(rows)
+            if identified:
+                self._log(f"[DISCOVERY] {identified} new IPv4/MAC observation(s) learned passively from ARP", "success")
+        previous_total = self.packet_total
+        self.packet_total += len(rows)
+        self.byte_total += sum(int(row.get("length") or 0) for row in rows)
+        # Bound GUI work; all decoded packets are already safely stored in SQLite.
+        self.pending_packet_rows.extend(rows)
+        if self.packet_total // 500 > previous_total // 500:
             elapsed = max(0.1, time.monotonic() - (self.started_at or time.monotonic()))
             rate = self.packet_total / elapsed
             self._log(f"[CAPTURE] {self.packet_total:,} packets · {self.byte_total:,} bytes · {rate:.1f} pkt/s", "info")
-        self._refresh_metrics()
-        if self.stack.currentIndex() == self.page_names.index("sessions"):
-            self._load_sessions()
+        if self.pending_packet_rows and not self.packet_ui_timer.isActive():
+            self.packet_ui_timer.start()
+        if not self.metrics_refresh_timer.isActive():
+            self.metrics_refresh_timer.start()
 
-    def _append_packet_row(self, row):
+    def _packet_table_item(self, value, row):
+        item = QTableWidgetItem(str(value))
+        category = classify_packet(row)
+        palettes = {
+            "critical": ("#602833", "#fff0f2", "#ffe0e5", "#501c25", "Possible malformed packet or error indicator"),
+            "warning": ("#59451f", "#fff5d8", "#fff0c2", "#513900", "TCP/network event that may need review"),
+            "arp": ("#203d58", "#eaf5ff", "#dceeff", "#15334d", "ARP address-resolution traffic"),
+            "dns": ("#17483f", "#eafff8", "#d8f5ec", "#143f35", "DNS name-resolution traffic"),
+            "dhcp": ("#44386d", "#f3edff", "#e9e0ff", "#392b61", "DHCP address-configuration traffic"),
+            "tls": ("#254936", "#eaffef", "#dcf2e2", "#1e412d", "TLS/SSL encrypted-session traffic"),
+            "http": ("#5a4327", "#fff3df", "#ffebcf", "#513819", "HTTP/QUIC web traffic"),
+            "icmp": ("#344a70", "#eef3ff", "#e3ebff", "#293d63", "ICMP diagnostic/control traffic"),
+        }
+        if category in palettes:
+            dark = self.settings.value("theme", "dark") != "light"
+            bg, fg = palettes[category][:2] if dark else palettes[category][2:4]
+            item.setBackground(QBrush(QColor(bg)))
+            item.setForeground(QBrush(QColor(fg)))
+            item.setToolTip(palettes[category][4])
+            item.setData(Qt.ItemDataRole.UserRole, category)
+        return item
+
+    def _flush_packet_ui(self):
+        if not self.pending_packet_rows:
+            self.packet_ui_timer.stop()
+            return
+        batch = [self.pending_packet_rows.popleft()
+                 for _ in range(min(160, len(self.pending_packet_rows)))]
         for table_name in ("capture_table", "packet_table"):
             table = getattr(self, table_name, None)
             if table is None:
                 continue
             table.setSortingEnabled(False)
-            r = table.rowCount()
-            table.insertRow(r)
-            vals = [row.get("number") or "", row.get("time", ""), row.get("src", ""),
-                    row.get("dst", ""), row.get("protocol", ""), row.get("length", ""), row.get("info", "")]
-            if table.columnCount() == 6:
-                vals = vals[1:]
-            for c, value in enumerate(vals[:table.columnCount()]):
-                table.setItem(r, c, QTableWidgetItem(str(value)))
-            if r > 1000:
-                table.removeRow(0)
-            table.setSortingEnabled(True)
+            table.setUpdatesEnabled(False)
+            try:
+                for row in batch:
+                    index = table.rowCount()
+                    table.insertRow(index)
+                    values = [
+                        row.get("number") or "", row.get("time", ""),
+                        row.get("src", ""), row.get("dst", ""),
+                        row.get("protocol", ""), row.get("length", ""),
+                        row.get("info", ""),
+                    ]
+                    if table.columnCount() == 6:
+                        values = values[1:]
+                    for column, value in enumerate(values[:table.columnCount()]):
+                        table.setItem(index, column, self._packet_table_item(value, row))
+                overflow = max(0, table.rowCount() - 1000)
+                for _ in range(overflow):
+                    table.removeRow(0)
+            finally:
+                table.setUpdatesEnabled(True)
+                table.viewport().update()
+        if not self.pending_packet_rows:
+            self.packet_ui_timer.stop()
+
+    def _refresh_live_views(self):
+        self._refresh_metrics()
+        current = self.page_names[self.stack.currentIndex()]
+        if current == "sessions":
+            self._load_sessions()
+        elif current == "devices":
+            self._load_devices()
+        if not self.capture_active and not self.pending_packet_rows:
+            self.metrics_refresh_timer.stop()
 
     def _refresh_metrics(self):
         counts = self.store.counts()
@@ -705,7 +804,8 @@ class MainWindow(QMainWindow):
             self.metric_devices.set_value(f"{counts['devices']:,}")
             self.metric_networks.set_value(f"{counts['networks']:,}")
             self.metric_events.set_value(f"{counts['events']:,}")
-        if hasattr(self, "overview_table"):
+        if (hasattr(self, "overview_table")
+                and self.stack.currentIndex() == self.page_names.index("overview")):
             self.overview_table.setRowCount(0)
             for event in self.store.events(100):
                 row = self.overview_table.rowCount()
@@ -783,6 +883,125 @@ class MainWindow(QMainWindow):
                 table.setItem(row, col, QTableWidgetItem(str(value if value is not None else "")))
         table.setSortingEnabled(True)
 
+    def _data_operation_allowed(self):
+        if self.capture_active:
+            QMessageBox.information(self, "NETRA", self.t("stop_capture_before_clear"))
+            return False
+        if self.scan and self.scan.state() != QProcess.ProcessState.NotRunning:
+            QMessageBox.information(self, "NETRA", self.t("stop_process_before_clear"))
+            return False
+        return True
+
+    def _delete_capture_files(self):
+        deleted = 0
+        for pattern in ("*.pcapng", "*.pcap", "*.cap"):
+            for path in self.capture_dir.glob(pattern):
+                try:
+                    path.unlink()
+                    deleted += 1
+                except OSError as exc:
+                    self._log(f"[DELETE] Could not remove {path}: {exc}", "error")
+        return deleted
+
+    def _delete_export_files(self):
+        deleted = 0
+        for pattern in ("*.json", "*.zip"):
+            for path in self.export_dir.glob(pattern):
+                try:
+                    path.unlink()
+                    deleted += 1
+                except OSError as exc:
+                    self._log(f"[DELETE] Could not remove {path}: {exc}", "error")
+        return deleted
+
+    def _clear_section(self, section):
+        if not self._data_operation_allowed():
+            return
+        labels = {
+            "overview": self.t("clear_events"), "capture": self.t("clear_capture_history"),
+            "packets": self.t("clear_packets"), "networks": self.t("clear_networks"),
+            "devices": self.t("clear_devices"), "services": self.t("clear_services"),
+            "sessions": self.t("clear_sessions"), "forensics": self.t("clear_capture_files"),
+            "exports": self.t("clear_exports"),
+        }
+        answer = QMessageBox.warning(
+            self, "NETRA",
+            self.t("confirm_section_clear").format(section=labels.get(section, section)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        removed = 0
+        if section == "overview":
+            removed = self.store.clear_events()
+        elif section == "capture":
+            removed = self.store.clear_packets() + self.store.clear_sessions()
+        elif section == "packets":
+            removed = self.store.clear_packets()
+        elif section == "networks":
+            removed = self.store.clear_networks()
+        elif section == "devices":
+            removed = self.store.clear_devices()
+        elif section == "services":
+            removed = self.store.clear_services() + self.store.clear_scan_runs()
+        elif section == "sessions":
+            removed = self.store.clear_sessions()
+        elif section == "forensics":
+            removed = self._delete_capture_files()
+        elif section == "exports":
+            removed = self._delete_export_files()
+        if section in ("capture", "packets"):
+            self.pending_packet_rows.clear()
+            self.packet_ui_timer.stop()
+            for name in ("capture_table", "packet_table"):
+                table = getattr(self, name, None)
+                if table is not None:
+                    table.setRowCount(0)
+            self.packet_total = 0
+            self.byte_total = 0
+        elif section == "overview":
+            self.overview_table.setRowCount(0)
+        elif section == "networks":
+            self._load_networks()
+        elif section == "devices":
+            self._load_devices()
+        elif section == "services":
+            self._load_services()
+        elif section == "sessions":
+            self._load_sessions()
+        self._refresh_metrics()
+        self._log(self.t("section_cleared").format(section=labels.get(section, section), count=removed), "warning")
+
+    def _clear_all_data(self):
+        if not self._data_operation_allowed():
+            return
+        answer = QMessageBox.warning(
+            self, "NETRA", self.t("confirm_clear_all_data"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.pending_packet_rows.clear()
+        self.packet_ui_timer.stop()
+        self.metrics_refresh_timer.stop()
+        counts = self.store.clear_all()
+        deleted_captures = self._delete_capture_files()
+        deleted_exports = self._delete_export_files()
+        self.packet_total = 0
+        self.byte_total = 0
+        for name in ("overview_table", "capture_table", "packet_table", "networks_table",
+                     "devices_table", "services_table", "sessions_table"):
+            table = getattr(self, name, None)
+            if table is not None:
+                table.setRowCount(0)
+        self.log_path.write_text("", encoding="utf-8")
+        self._refresh_metrics()
+        self._log(self.t("all_data_cleared").format(
+            records=sum(counts.values()), captures=deleted_captures, exports=deleted_exports
+        ), "warning")
+
     def _scan_selected_device(self):
         row = self.devices_table.currentRow()
         if row < 0:
@@ -827,7 +1046,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "NETRA", "Stop live capture before creating a consistent full forensic archive.")
             return
         if profile == "FULL FORENSIC":
-            path, _ = QFileDialog.getSaveFileName(self, "Export full NETRA archive", "netra-full-forensic.zip", "ZIP archive (*.zip)")
+            path, _ = QFileDialog.getSaveFileName(self, "Export full NETRA archive", str(self.export_dir / "netra-full-forensic.zip"), "ZIP archive (*.zip)")
             if not path:
                 return
             manifest = []
@@ -845,7 +1064,7 @@ class MainWindow(QMainWindow):
                 archive.writestr("manifest.json", json.dumps({"created_at": time.time(), "files": manifest}, indent=2))
             self._log(f"[EXPORT] FULL FORENSIC archive written: {path}", "success")
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export NETRA data", f"netra-{profile.lower()}.json", "JSON (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export NETRA data", str(self.export_dir / f"netra-{profile.lower()}.json"), "JSON (*.json)")
         if not path:
             return
         data = {"profile": profile, "exported_at": time.time(), "counts": self.store.counts(),

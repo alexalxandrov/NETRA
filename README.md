@@ -9,7 +9,11 @@
 - Original PCAPNG capture and decoded field output are produced by one TShark process, avoiding duplicate capture of the interface.
 - Configurable PCAPNG ring buffer (default: 10 × 100 MB) prevents unlimited disk growth; oldest files are rotated out when full.
 - Offline PCAP/PCAPNG import without modifying source files.
-- Chunk-safe TShark output parsing, IPv4/IPv6/Ethernet endpoints, TCP/UDP ports and UTC packet timestamps.
+- Chunk-safe TShark output parsing, IPv4/IPv6 endpoints, TCP/UDP ports and UTC packet timestamps.
+- Packet-table rendering is throttled and batched; decoded packets are persisted to SQLite before GUI rendering.
+- Conservative packet color triage for ARP, DNS, DHCP, TLS, HTTP/QUIC, ICMP, TCP retransmissions and malformed/error hints.
+- Passive ARP learning of IPv4/MAC pairs during capture; it sends no probes and cannot reveal clients whose traffic is invisible to the selected interface.
+- Per-section clearing and separately confirmed full local-data removal, preserving NETRA settings.
 - SQLite packet archive with batched writes, device memory and aggregated directional sessions.
 - NetworkManager cached Wi-Fi observations, keyed by BSSID. The refresh action uses `nmcli ... --rescan no`: it reads the existing cache and does not trigger a radio scan.
 - Explicit Nmap host discovery and service inventory, with target validation, confirmation, XML parsing, host/vendor/OS metadata and service history.
@@ -32,16 +36,16 @@
 git clone https://github.com/alexalxandrov/NETRA.git
 cd NETRA
 bash scripts/install-kali.sh
-.venv/bin/netra
+netra
 ```
 
-NETRA stores its database and logs under `$XDG_DATA_HOME/netra/` (default `~/.local/share/netra/`), with original PCAPNG captures under its `captures/` subdirectory.
+NETRA stores its database and logs under `$XDG_DATA_HOME/netra/` (default `~/.local/share/netra/`), original PCAPNG captures under `captures/`, and managed exports under `exports/`. The installer creates `~/.local/bin/netra` and a desktop-menu entry, using Kali's system Python and APT-managed PySide6. No virtual environment or pip installation is required.
 
 For live packet capture, configure the distribution-managed `dumpcap` permissions according to your local security policy. Do not grant broad capabilities to Python or run the entire GUI as root unless your environment specifically requires it.
 
 ## Safety model
 
-- Live packet capture is passive and observes only traffic visible to the selected interface.
+- Live packet capture is passive and observes only traffic visible to the selected interface. ARP-based inventory learning is also passive; in ordinary Wi-Fi client mode, visibility of other wireless clients is commonly limited by the access point and driver.
 - The Wi-Fi page reads NetworkManager's existing cache; it does not force an active scan.
 - Monitor mode is not yet implemented; availability depends on adapter and driver support and will be handled as a separate subsystem.
 - Nmap is a separate active action. It accepts literal IP/CIDR targets only and requires an explicit confirmation. Use it only on networks you own or are authorized to assess.
