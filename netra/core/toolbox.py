@@ -366,14 +366,81 @@ def run_system_diagnostics(out: Path, interface: str) -> dict[str, int]:
     return results
 
 
+def run_offline_capture_utilities(pcap: Path, out: Path) -> dict[str, int]:
+    """Run independent, read-only capture metadata/header passes on the saved PCAPNG."""
+    results: dict[str, int] = {}
+    if not pcap.exists():
+        return results
+    if shutil.which("capinfos"):
+        results["capinfos"] = run_logged_command(
+            ["capinfos", str(pcap)], out / "capinfos_capture.txt",
+            timeout=300, label="offline_capinfos",
+        )
+    if shutil.which("tcpdump"):
+        results["tcpdump"] = run_logged_command(
+            ["tcpdump", "-nn", "-r", str(pcap), "-c", "2000"],
+            out / "tcpdump_capture_headers.txt", timeout=900,
+            label="offline_tcpdump_first_2000_packets",
+        )
+    return results
+
+
 def _service_url(host: str, port: int, tls: bool) -> str:
     scheme = "https" if tls else "http"
     default = 443 if tls else 80
     return f"{scheme}://{host}" if port == default else f"{scheme}://{host}:{port}"
 
 
-def run_supplemental_checks(records: list[dict[str, Any]], out: Path) -> None:
+def run_supplemental_checks(
+    records: list[dict[str, Any]], out: Path, interface: str = "", target: str = "",
+) -> None:
     """Offline exploit-reference correlation and explicitly approved service probes."""
+    # Independent host-discovery adapters stay inside the already confirmed local scope.
+    discovery_tools = []
+    if target and shutil.which("fping"):
+        discovery_tools.append("fping")
+    if target and interface and shutil.which("arp-scan"):
+        discovery_tools.append("arp-scan")
+    if discovery_tools:
+        print("Дополнительные discovery-адаптеры: " + ", ".join(discovery_tools))
+        if input("Запустить дополнительное обнаружение в уже подтверждённом локальном диапазоне? [y/N]: ").strip().lower() in {"y", "yes", "д", "да"}:
+            if "fping" in discovery_tools:
+                run_logged_command(
+                    ["fping", "-a", "-q", "-g", target],
+                    out / "fping_alive_hosts.txt", timeout=900,
+                    label=f"fping_local_scope:{target}",
+                )
+            if "arp-scan" in discovery_tools:
+                run_logged_command(
+                    ["arp-scan", "--interface", interface, target],
+                    out / "arp_scan_local_scope.txt", timeout=900,
+                    label=f"arp_scan_local_scope:{target}", sudo=True,
+                )
+
+    # Protocol-specific metadata calls only target services already discovered by Nmap.
+    service_tasks: list[tuple[str, list[str], str]] = []
+    for host in records:
+        address = str(host.get("address", ""))
+        open_ports = {
+            int(service.get("port", 0))
+            for service in host.get("services", [])
+            if service.get("state") == "open"
+        }
+        if 111 in open_ports and shutil.which("rpcinfo"):
+            service_tasks.append(("rpcinfo", ["rpcinfo", "-p", address], address))
+        if 2049 in open_ports and shutil.which("showmount"):
+            service_tasks.append(("showmount", ["showmount", "-e", address], address))
+        if 445 in open_ports and shutil.which("smbclient"):
+            service_tasks.append(("smbclient", ["smbclient", "-L", f"//{address}", "-N", "-g"], address))
+    if service_tasks:
+        print(f"RPC/NFS/SMB metadata tasks: {len(service_tasks)}")
+        if input("Запросить доступные метаданные только у обнаруженных RPC/NFS/SMB-служб? [y/N]: ").strip().lower() in {"y", "yes", "д", "да"}:
+            for name, command, address in service_tasks:
+                run_logged_command(
+                    command, out / f"{name}_{address.replace(':', '_')}.txt",
+                    timeout=90, label=f"{name}_metadata:{address}",
+                )
+
     # SearchSploit uses its local database; it does not contact or attack the host.
     if shutil.which("searchsploit"):
         unique: set[str] = set()
