@@ -138,19 +138,33 @@ def collect_tool_inventory(out: Path) -> dict[str, Any]:
         available += bool(row["path"])
 
     versions: dict[str, str] = {}
+    version_probes: list[dict[str, Any]] = []
     for row in rows:
         name = row["name"]
         if not row["path"] or name not in VERSION_ARGS:
             continue
+        command = [row["path"], *VERSION_ARGS[name]]
+        probe_started = time.monotonic()
         try:
             result = subprocess.run(
-                [row["path"], *VERSION_ARGS[name]], capture_output=True, text=True,
-                timeout=4, check=False,
+                command, capture_output=True, text=True, timeout=4, check=False,
             )
             first = (result.stdout or result.stderr).strip().splitlines()
-            versions[name] = first[0][:240] if first else f"exit={result.returncode}"
+            version = first[0][:240] if first else f"exit={result.returncode}"
+            versions[name] = version
+            version_probes.append({
+                "tool": name, "command": command, "exit_code": result.returncode,
+                "duration_seconds": round(time.monotonic() - probe_started, 3),
+                "version": version,
+            })
         except (OSError, subprocess.SubprocessError) as exc:
-            versions[name] = f"probe_error: {type(exc).__name__}: {exc}"
+            version = f"probe_error: {type(exc).__name__}: {exc}"
+            versions[name] = version
+            version_probes.append({
+                "tool": name, "command": command,
+                "duration_seconds": round(time.monotonic() - probe_started, 3),
+                "error": version,
+            })
 
     packages_rc = 127
     if shutil.which("dpkg-query"):
@@ -171,6 +185,7 @@ def collect_tool_inventory(out: Path) -> dict[str, Any]:
         "missing": len(rows) - int(available),
         "tools": rows,
         "versions": versions,
+        "version_probes": version_probes,
         "package_inventory_exit_code": packages_rc,
     }
     _write_json(out / "tool_inventory.json", report)
@@ -203,6 +218,26 @@ def collect_tool_inventory(out: Path) -> dict[str, Any]:
 def _record_debug(out: Path, item: dict[str, Any]) -> None:
     with (out / "tool_debug.jsonl").open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(item, ensure_ascii=False, default=str) + "\n")
+
+
+def record_tool_event(
+    out: Path, label: str, command: list[str], started: str,
+    duration_seconds: float, exit_code: int, details: dict[str, Any] | None = None,
+) -> None:
+    """Record a long-running/custom process managed by the capture workflow."""
+    item = {
+        "label": label,
+        "command": command,
+        "command_display": shlex.join(command),
+        "started": started,
+        "finished": dt.datetime.now().astimezone().isoformat(),
+        "duration_seconds": round(duration_seconds, 3),
+        "exit_code": exit_code,
+        "details": details or {},
+    }
+    _record_debug(out, item)
+    safe_label = "".join(ch if ch.isalnum() else "_" for ch in label)
+    _write_json(out / f"{safe_label}.debug.txt", item)
 
 
 def run_logged_command(
