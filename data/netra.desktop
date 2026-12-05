@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NETRA
+Name[ru]=NETRA
+Comment=Local network observatory
+Comment[ru]=Локальная сетевая обсерватория
+Exec=netra
+Icon=netra
+Terminal=false
+Categories=System;Network;Utility;
+Keywords=network;packets;pcap;monitoring;forensics;

@@ -1,0 +1,45 @@
+from netra.core.packet import TsharkStreamParser, parse_tshark_line, parse_tshark_output
+
+
+def test_parse_ipv4_tcp_packet():
+    line = '7\tJan 01, 2026 00:00:00.000000000 UTC\taa:bb:cc:dd:ee:ff\t11:22:33:44:55:66\t192.168.1.2\t1.1.1.1\t\t\teth:ethertype:ip:tcp\t60\t443 → 51000 [SYN, ACK]\t443\t51000\t\t'
+    row = parse_tshark_line(line)
+    assert row["src"] == "192.168.1.2"
+    assert row["dst"] == "1.1.1.1"
+    assert row["protocol"] == "tcp"
+    assert row["src_port"] == 443
+    assert row["length"] == 60
+
+
+def test_parse_ipv6_and_source_file():
+    line = '8\ttime\t\t\t\t\t2001:db8::1\t2001:db8::2\tipv6:udp\t80\tdata\t\t\t53\t5353'
+    row = parse_tshark_line(line, "sample.pcapng")
+    assert row["src"] == "2001:db8::1"
+    assert row["source_file"] == "sample.pcapng"
+
+
+def test_ignores_malformed_and_empty_records():
+    assert parse_tshark_line("garbage") is None
+    assert parse_tshark_output("\n".join(["garbage", ""])) == []
+
+
+def test_stream_parser_handles_split_records():
+    parser = TsharkStreamParser()
+    line = '9\ttime\taa:bb\t11:22\t192.0.2.1\t198.51.100.1\t\t\tip:tcp\t60\tSYN\t1234\t443\t\t'
+    assert parser.feed(line[:24]) == []
+    rows = parser.feed(line[24:] + "\n")
+    assert len(rows) == 1
+    assert rows[0]["src"] == "192.0.2.1"
+
+
+def test_stream_parser_flushes_final_unterminated_record():
+    parser = TsharkStreamParser()
+    line = '10\ttime\t\t\t192.0.2.1\t198.51.100.1\t\t\tip:icmp\t64\techo\t\t\t\t'
+    assert parser.feed(line, final=True)[0]["protocol"] == "icmp"
+    assert parser.buffer == ""
+
+
+def test_epoch_timestamp_is_normalized_to_utc():
+    line = '11\t1767225600.000000\t\t\t192.0.2.1\t198.51.100.1\t\t\tip:udp\t64\tdns\t\t\t53\t53000'
+    row = parse_tshark_line(line)
+    assert row["time"] == "2026-01-01T00:00:00.000000+00:00"
