@@ -31,7 +31,6 @@
 ```bash
 git clone https://github.com/alexalxandrov/NETRA.git
 cd NETRA
-git switch work/netra-desktop-foundation
 bash scripts/install-kali.sh
 .venv/bin/netra
 ```
