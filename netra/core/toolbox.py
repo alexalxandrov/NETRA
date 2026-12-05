@@ -366,6 +366,61 @@ def run_system_diagnostics(out: Path, interface: str) -> dict[str, int]:
     return results
 
 
+def write_tool_execution_matrix(out: Path) -> dict[str, int]:
+    """Summarize whether each catalogued utility ran, was skipped or is manual-only."""
+    inventory_path = out / "tool_inventory.json"
+    if not inventory_path.exists():
+        return {}
+    inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+    invoked: set[str] = set()
+    journal = out / "tool_debug.jsonl"
+    if journal.exists():
+        for line in journal.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("label") == "tool_version_probe":
+                continue
+            command = event.get("command") or []
+            if command:
+                binary = Path(str(command[0])).name
+                if binary == "sudo" and len(command) > 2:
+                    binary = Path(str(command[2])).name
+                invoked.add(binary)
+
+    counts: dict[str, int] = {}
+    lines = [
+        "NETRA — TOOL EXECUTION MATRIX",
+        "=" * 96,
+        "EXECUTED means an adapter command was actually recorded in this run.",
+        "NOT_APPLICABLE means the service/condition was not present or approval was declined.",
+        "MANUAL_ONLY utilities are inventoried but never auto-launched.",
+        "",
+    ]
+    for row in inventory.get("tools", []):
+        name = row["name"]
+        if row.get("status") != "AVAILABLE":
+            status = "MISSING"
+        elif row.get("policy") == "manual-only":
+            status = "MANUAL_ONLY"
+        elif name in invoked:
+            status = "EXECUTED"
+        elif row.get("policy") == "approved":
+            status = "NOT_APPLICABLE_OR_NOT_APPROVED"
+        else:
+            status = "AVAILABLE_NOT_USED"
+        counts[status] = counts.get(status, 0) + 1
+        lines.append(
+            f"{status:<28} {name:<20} {row.get('category', ''):<24} "
+            f"{row.get('path') or 'not installed'}"
+        )
+    lines.extend(["", "TOTALS"])
+    lines.extend(f"{name}: {count}" for name, count in sorted(counts.items()))
+    (out / "tool_execution_matrix.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return counts
+
+
 def run_offline_capture_utilities(pcap: Path, out: Path) -> dict[str, int]:
     """Run independent, read-only capture metadata/header passes on the saved PCAPNG."""
     results: dict[str, int] = {}
@@ -396,10 +451,14 @@ def run_supplemental_checks(
 ) -> None:
     """Offline exploit-reference correlation and explicitly approved service probes."""
     # Independent host-discovery adapters stay inside the already confirmed local scope.
+    try:
+        ipv4_scope = bool(target) and ipaddress.ip_network(target, strict=False).version == 4
+    except ValueError:
+        ipv4_scope = False
     discovery_tools = []
-    if target and shutil.which("fping"):
+    if ipv4_scope and shutil.which("fping"):
         discovery_tools.append("fping")
-    if target and interface and shutil.which("arp-scan"):
+    if ipv4_scope and interface and shutil.which("arp-scan"):
         discovery_tools.append("arp-scan")
     if discovery_tools:
         print("Дополнительные discovery-адаптеры: " + ", ".join(discovery_tools))
