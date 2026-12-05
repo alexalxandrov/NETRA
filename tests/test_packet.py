@@ -68,3 +68,10 @@ def test_parser_still_accepts_legacy_15_column_rows():
     row = parse_tshark_line("7\ttime\t\t\t192.0.2.1\t198.51.100.1\t\t\tip:tcp\t60\tSYN\t1234\t443\t\t")
     assert row is not None
     assert row["arp_src_ip"] == ""
+
+
+def test_parse_tshark_interface_list_with_optional_descriptions():
+    from netra.core.packet import parse_tshark_interfaces
+    assert parse_tshark_interfaces(
+        "1. wlan0\\n2. any\\n3. lo (Loopback)\\n4) wwan0\\n"
+    ) == ["wlan0", "any", "lo", "wwan0"]
