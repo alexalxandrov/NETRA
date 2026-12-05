@@ -43,3 +43,28 @@ def test_epoch_timestamp_is_normalized_to_utc():
     line = '11\t1767225600.000000\t\t\t192.0.2.1\t198.51.100.1\t\t\tip:udp\t64\tdns\t\t\t53\t53000'
     row = parse_tshark_line(line)
     assert row["time"] == "2026-01-01T00:00:00.000000+00:00"
+
+
+def test_parser_accepts_arp_columns_and_classifies_packets():
+    from netra.core.packet import parse_tshark_line, classify_packet
+    values = [
+        "21", "1767225600.0", "02:11:22:33:44:55", "ff:ff:ff:ff:ff:ff",
+        "", "", "", "", "eth:ethertype:arp", "60", "Who has 192.0.2.1?",
+        "", "", "", "", "192.0.2.2", "02:11:22:33:44:55",
+        "192.0.2.1", "00:00:00:00:00:00",
+    ]
+    row = parse_tshark_line("\t".join(values))
+    assert row["arp_src_ip"] == "192.0.2.2"
+    assert row["arp_src_mac"] == "02:11:22:33:44:55"
+    assert row["arp_dst_ip"] == "192.0.2.1"
+    assert classify_packet({"protocol": "arp"}) == "arp"
+    assert classify_packet({"protocol": "dns"}) == "dns"
+    assert classify_packet({"protocol": "tcp", "info": "TCP Retransmission"}) == "warning"
+    assert classify_packet({"protocol": "tcp", "info": "Malformed Packet"}) == "critical"
+
+
+def test_parser_still_accepts_legacy_15_column_rows():
+    from netra.core.packet import parse_tshark_line
+    row = parse_tshark_line("7\ttime\t\t\t192.0.2.1\t198.51.100.1\t\t\tip:tcp\t60\tSYN\t1234\t443\t\t")
+    assert row is not None
+    assert row["arp_src_ip"] == ""
