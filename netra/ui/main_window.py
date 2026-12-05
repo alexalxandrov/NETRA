@@ -837,7 +837,7 @@ class MainWindow(QMainWindow):
                         manifest.append({"file": source.name, "sha256": digest, "bytes": source.stat().st_size})
                 for source in sorted(self.capture_dir.glob("*.pcapng")):
                     digest = sha256_file(source)
-                    archive.write(source, "captures/" + source.name)
+                    archive.write(source, "captures/" + source.name, compress_type=zipfile.ZIP_STORED)
                     manifest.append({"file": "captures/" + source.name, "sha256": digest, "bytes": source.stat().st_size})
                 archive.writestr("manifest.json", json.dumps({"created_at": time.time(), "files": manifest}, indent=2))
             self._log(f"[EXPORT] FULL FORENSIC archive written: {path}", "success")
