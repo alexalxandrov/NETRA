@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from typing import TextIO
 
+from .core.toolbox import collect_tool_inventory, run_logged_command, run_supplemental_checks, run_system_diagnostics
+
 APP = "NETRA"
 VERSION = "0.3.0"
 RESET = "\033[0m"
@@ -85,21 +87,10 @@ def choose(prompt: str, options: list[str], default: int = 1) -> str:
 
 
 def run_to_file(command: list[str], output: Path, timeout: int | None = None) -> int:
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", encoding="utf-8", errors="replace") as stream:
-        stream.write("$ " + shlex.join(command) + "\n\n")
-        stream.flush()
-        try:
-            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
-                                    text=True, timeout=timeout, check=False)
-            stream.write(f"\n\n[NETRA exit code: {result.returncode}]\n")
-            return result.returncode
-        except subprocess.TimeoutExpired:
-            stream.write("\n[NETRA: command timed out]\n")
-            return 124
-        except OSError as exc:
-            stream.write(f"\n[NETRA: execution failed: {exc}]\n")
-            return 127
+    """Execute a tool with separate stdout, stderr and machine-readable debug traces."""
+    return run_logged_command(
+        command, output, timeout=timeout or 7200, label=output.stem
+    )
 
 
 def command_exists(name: str) -> bool:
@@ -346,11 +337,16 @@ def detect_interface_scopes(interface: str) -> list[str]:
     return scopes
 
 
-def create_run_dir() -> Path:
-    base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "netra" / "runs"
-    base.mkdir(parents=True, exist_ok=True)
+def create_run_dir(base: Path | None = None) -> Path:
+    """Create a visible, user-controlled results directory (never under .local)."""
+    root = (base or Path(os.environ.get("NETRA_OUTPUT_DIR", Path.home() / "NETRA_Results"))).expanduser()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = dt.datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
-    path = base / f"NETRA_{stamp}"
+    path = root / f"NETRA_{stamp}"
+    suffix = 1
+    while path.exists():
+        path = root / f"NETRA_{stamp}_{suffix:02d}"
+        suffix += 1
     path.mkdir(mode=0o700)
     return path
 
@@ -632,6 +628,10 @@ def write_summary(out: Path, pcap: Path, target: str, hosts: list[str], reports:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="netra", description="NETRA terminal network observatory")
     parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument(
+        "--output-dir", type=Path, default=None,
+        help="visible results root (default: ~/NETRA_Results; also NETRA_OUTPUT_DIR)",
+    )
     args = parser.parse_args(argv)
     if not sys.stdin.isatty():
         parser.error("NETRA interactive workflow requires a terminal (TTY).")
@@ -688,7 +688,7 @@ def main(argv: list[str] | None = None) -> int:
             pass
         print("Допустимо от 1 до 1440 минут.")
     seconds = minutes * 60
-    out = create_run_dir()
+    out = create_run_dir(args.output_dir)
     log = (out / "terminal.log").open("w", encoding="utf-8", buffering=1)
     sys.stdout = Tee(sys.__stdout__, log)
     sys.stderr = Tee(sys.__stderr__, log)
@@ -700,6 +700,19 @@ def main(argv: list[str] | None = None) -> int:
     ]
     (out / "run_metadata.txt").write_text("\n".join(metadata) + "\n", encoding="utf-8")
     print(f"\n{GREEN}Каталог сеанса создан: {out}{RESET}")
+    print(f"{CYAN}Собираю инвентарь Kali-утилит и локальные диагностические данные...{RESET}")
+    tool_inventory = collect_tool_inventory(out)
+    print(
+        f"  Инструментов в каталоге: {tool_inventory['catalog_entries']} | "
+        f"доступно: {GREEN}{tool_inventory['available']}{RESET} | "
+        f"не установлено: {YELLOW}{tool_inventory['missing']}{RESET}"
+    )
+    print(f"  Полный список: {out / 'tool_inventory.txt'}")
+    diagnostic_results = run_system_diagnostics(out, interface)
+    print(
+        f"  Локальная диагностика: {sum(rc == 0 for rc in diagnostic_results.values())}/"
+        f"{len(diagnostic_results)} команд завершились успешно"
+    )
     capture_rc = (capture_monitor_auto(interface, seconds, pcap, out) if monitor
                   else capture(interface, seconds, pcap, "network"))
     if capture_rc not in (0, 2, 130):
@@ -742,6 +755,7 @@ def main(argv: list[str] | None = None) -> int:
             safe_nse_checks(records, out)
             nikto_checks(records, out)
             metasploit_checks(records, out)
+            run_supplemental_checks(records, out)
         else:
             print(f"{YELLOW}Нет XML с результатами полного Nmap scan — Nikto/Metasploit этапы пропущены.{RESET}")
     else:
