@@ -41,6 +41,7 @@ The run includes:
 - `installed_packages.txt`: dpkg package/version inventory.
 - `debug_environment.txt/.json` and `debug_*.txt`: OS, interface, route, neighbour, socket, wireless and resolver snapshots.
 - `tool_debug.jsonl`: structured command metadata, timestamps, duration, exit code and artifact paths.
+- `tool_execution_matrix.txt`: final per-tool execution disposition for the full catalogue.
 - `*.debug.txt` and `*.stderr.txt`: per-command details and stderr.
 - `terminal.log`: interactive terminal transcript.
 - original `traffic_capture.pcapng`, process logs and derived analysis/report files.
@@ -58,6 +59,8 @@ A single radio hops between channels and therefore cannot capture every channel 
 After capture, TShark derives protocol hierarchy, TCP/UDP conversations, IP endpoints, expert diagnostics, packet indexes and verbose packet dissection.
 
 Nmap discovery and TCP service inventory are restricted to explicitly authorized private or link-local targets. Active stages require confirmation. Safe-category NSE checks and heuristic potential-entry-point reporting are used as defensive review aids. Optional Nikto checks and Metasploit are separately confirmed; Metasploit is limited to auxiliary version-identification scanners.
+
+The toolbox can repeat local host discovery with approved fping/arp-scan adapters, query RPC/NFS/SMB metadata only when Nmap has already found those services, and independently inspect the saved PCAPNG with capinfos/tcpdump. These adapters remain inside the confirmed private/link-local scope.
 
 The toolbox may correlate discovered product/version strings against a local SearchSploit database. This is reference lookup only. TLS and web fingerprinting require separate approval. Local Lynis/rootkit indicator checks also require confirmation. Returned vulnerability references are not proof of exploitability and are never executed by NETRA.
 
