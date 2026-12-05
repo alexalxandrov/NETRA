@@ -13,7 +13,8 @@ def test_packet_batch_persists_packets_devices_and_sessions(tmp_path):
     session = store.sessions()[0]
     assert session["packets"] == 2
     assert session["bytes"] == 130
-    assert store.devices()[0]["mac"] == "aa:bb"
+    source_device = next(row for row in store.devices() if row["address"] == "192.0.2.1")
+    assert source_device["mac"] == ""  # Ethernet next-hop MAC is not an IP/MAC proof.
 
 
 def test_event_and_checkpoint(tmp_path):
@@ -73,3 +74,31 @@ def test_wifi_observations_update_by_bssid(tmp_path):
     network = store.networks()[0]
     assert network["signal"] == 72
     assert network["in_use"] == 0
+
+
+def test_passive_arp_observation_learns_ipv4_mac_mapping(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    observations = [{
+        "arp_src_ip": "192.0.2.25", "arp_src_mac": "02:11:22:33:44:55",
+        "arp_dst_ip": "192.0.2.1", "arp_dst_mac": "00:00:00:00:00:00",
+    }]
+    assert store.observe_arp_devices(observations) == 1
+    learned = next(row for row in store.devices() if row["address"] == "192.0.2.25")
+    assert learned["mac"] == "02:11:22:33:44:55"
+    assert learned["source"] == "passive-arp"
+    assert store.observe_arp_devices(observations) == 0
+
+
+def test_clear_all_removes_all_database_sections(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    store.event("capture", "started")
+    store.device("192.0.2.10")
+    store.packet({"time": "now", "src": "192.0.2.10", "dst": "198.51.100.2",
+                  "protocol": "tcp", "length": 60})
+    removed = store.clear_all()
+    assert removed["events"] == 1
+    assert store.counts() == {
+        "packets": 0, "devices": 0, "events": 0, "sessions": 0, "networks": 0
+    }
+    assert store.services() == []
+    assert store.scan_runs() == []
