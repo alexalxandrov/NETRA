@@ -6,7 +6,7 @@
 
 - PySide6 desktop UI with Russian and English navigation, dark/light themes, settings and an output-only process console.
 - Passive live packet observation through TShark on an explicitly selected interface.
-- PCAPNG originals retained through Dumpcap when capture permissions and the binary are available.
+- Original PCAPNG capture and decoded field output are produced by one TShark process, avoiding duplicate capture of the interface.
 - Offline PCAP/PCAPNG import without modifying source files.
 - Chunk-safe TShark output parsing, IPv4/IPv6/Ethernet endpoints, TCP/UDP ports and UTC packet timestamps.
 - SQLite packet archive with batched writes, device memory and aggregated directional sessions.
@@ -21,7 +21,7 @@
 
 - Python 3.11+
 - PySide6
-- Wireshark CLI tools: `tshark` and optionally `dumpcap`
+- Wireshark CLI tools: `tshark` (which uses the distribution's capture helper)
 - Optional: `nmcli` (NetworkManager) for cached Wi-Fi data
 - Optional: `nmap` for authorized active inventory
 
@@ -35,7 +35,7 @@ bash scripts/install-kali.sh
 .venv/bin/netra
 ```
 
-NETRA stores its database and logs under `~/.local/share/netra/`, with original PCAPNG captures under `~/.local/share/netra/captures/`.
+NETRA stores its database and logs under `$XDG_DATA_HOME/netra/` (default `~/.local/share/netra/`), with original PCAPNG captures under its `captures/` subdirectory.
 
 For live packet capture, configure the distribution-managed `dumpcap` permissions according to your local security policy. Do not grant broad capabilities to Python or run the entire GUI as root unless your environment specifically requires it.
 
