@@ -309,6 +309,9 @@ class MainWindow(QMainWindow):
             layout.addWidget(self._table([self.t("time"), self.t("source"), self.t("destination"),
                                           self.t("protocol_col"), self.t("length"), self.t("info")]), 1)
             self.capture_table = layout.itemAt(1).widget()
+            self.capture_table.cellClicked.connect(
+                lambda row, column: self._show_packet_details(self.capture_table, row)
+            )
         elif key == "packets":
             packet_legend = QLabel(self.t("packet_highlight_legend"))
             packet_legend.setObjectName("muted")
