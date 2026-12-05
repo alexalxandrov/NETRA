@@ -24,34 +24,42 @@ def parse_tshark_interfaces(raw: str) -> list[str]:
 
 
 def classify_packet(row: dict) -> str:
-    """Conservative visual triage category, not a security verdict."""
+    """Traffic triage for visual grouping; categories are leads, never verdicts."""
     protocol = str(row.get("protocol") or "").lower()
+    stack = {part.lower() for part in str(row.get("protocol_stack") or "").split(":")}
     info = str(row.get("info") or "").lower()
-    critical = (
-        "malformed", "bad checksum", "checksum incorrect", "expert info: error",
-        "invalid length", "duplicate address",
-    )
-    warning = (
-        "retransmission", "duplicate ack", "out-of-order", "reset",
-        "[rst", "rst,", "destination unreachable", "port unreachable",
-        "time-to-live exceeded",
-    )
-    if any(marker in info for marker in critical):
+    ports = {int(row.get(key) or 0) for key in ("src_port", "dst_port")}
+    if any(x in info for x in ("malformed", "bad checksum", "checksum incorrect",
+                               "expert info: error", "invalid length", "duplicate address",
+                               "illegal", "malformed packet")):
         return "critical"
-    if any(marker in info for marker in warning):
+    if any(x in info for x in ("retransmission", "duplicate ack", "out-of-order",
+                               "reset", "[rst", "rst,", "destination unreachable",
+                               "port unreachable", "time-to-live exceeded",
+                               "zero window", "connection refused")):
         return "warning"
-    if protocol in {"arp", "rarp"}:
+    if protocol in {"telnet", "ftp", "ftp-data", "pop", "pop3", "imap", "smtp"} or ports & {21, 23, 25, 110, 143}:
+        return "plaintext"
+    if protocol in {"arp", "rarp"} or "arp" in stack:
         return "arp"
-    if protocol in {"dns", "mdns", "llmnr"}:
+    if protocol in {"dns", "mdns", "llmnr", "nbns"} or stack & {"dns", "mdns", "llmnr", "nbns"}:
         return "dns"
-    if protocol in {"dhcp", "bootp", "dhcpv6"}:
+    if protocol in {"dhcp", "bootp", "dhcpv6"} or stack & {"dhcp", "bootp", "dhcpv6"}:
         return "dhcp"
-    if protocol in {"tls", "ssl", "dtls"}:
+    if protocol in {"tls", "ssl", "dtls"} or stack & {"tls", "ssl", "dtls"} or ports & {443, 853, 636, 993, 995}:
         return "tls"
-    if protocol in {"http", "http2", "http3", "quic"}:
+    if protocol in {"http", "http2", "http3", "quic"} or stack & {"http", "http2", "http3", "quic"} or ports & {80, 8080, 8000, 8443}:
         return "http"
-    if protocol in {"icmp", "icmpv6", "igmp"}:
+    if protocol in {"icmp", "icmpv6", "igmp"} or stack & {"icmp", "icmpv6", "igmp"}:
         return "icmp"
+    if protocol in {"ssdp", "lldp", "stp"}:
+        return "discovery"
+    if protocol in {"smb", "smb2", "smb3", "rpc", "dcerpc"} or ports & {135, 139, 445, 3389, 5900}:
+        return "services"
+    if protocol == "ssh" or 22 in ports:
+        return "secure"
+    if protocol in {"tcp", "udp"}:
+        return "transport"
     return "normal"
 
 
@@ -84,6 +92,7 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
             "src_mac": eth_src, "dst_mac": eth_dst,
             "arp_src_ip": arp_src_ip, "arp_src_mac": arp_src_mac,
             "arp_dst_ip": arp_dst_ip, "arp_dst_mac": arp_dst_mac,
+            "protocol_stack": protocols,
             "src_port": int(src_port) if src_port.isdigit() else None,
             "dst_port": int(dst_port) if dst_port.isdigit() else None,
         }
