@@ -803,8 +803,7 @@ def metasploit_checks(report: Report, records: list[dict[str, Any]]) -> None:
         report.write("No HTTP/SSH/SMB endpoints for Metasploit version modules.")
         return
     if not yes_no(
-        f"Запустить Metasploit version-only auxiliary checks ({len(tasks)} служб)? Это может занять время.",
-        False,
+        f"Запустить Metasploit version-only auxiliary checks ({len(tasks)} служб)? Это может занять время."
     ):
         report.write("Metasploit checks declined.")
         return
@@ -923,12 +922,11 @@ def safe_nse(report: Report, records: list[dict[str, Any]]) -> None:
         report.write("Nmap safe NSE skipped: no open TCP ports.")
         return
     if not yes_no(
-        f"Запустить Nmap safe NSE на {len(hosts)} хостах и {len(ports)} портах? Команда может быть долгой.",
-        default=False,
+        f"Запустить Nmap safe NSE на {len(hosts)} хостах и {len(ports)} портах? Команда может быть долгой."
     ):
         report.write("Nmap safe NSE declined.")
         return
-    report.command_stream(
+    report.stream_command(
         "Nmap safe-category service posture scripts",
         ["nmap", "-n", "-sV", "-T4", "--max-retries", "1",
          "--script", "safe", "-p", ",".join(map(str, ports)), *hosts],
@@ -942,8 +940,7 @@ def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
         return []
     extended: list[dict[str, Any]] = []
     if yes_no(
-        f"Запустить полный TCP sweep портов 1–65535 для {len(hosts)} узлов? Это долгая команда.",
-        False,
+        f"Запустить полный TCP sweep портов 1–65535 для {len(hosts)} узлов? Это долгая команда."
     ):
         command = [
             "nmap", "-n", "-p-", "-sV", "--version-light", "--reason",
@@ -958,8 +955,7 @@ def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
         extended.extend(full_records)
         report.write(f"Full TCP scan exit={rc}; hosts with XML={len(full_records)}")
     if yes_no(
-        f"Запустить UDP inventory top 50 для {len(hosts)} узлов? UDP может сканироваться долго.",
-        False,
+        f"Запустить UDP inventory top 50 для {len(hosts)} узлов? UDP может сканироваться долго."
     ):
         command = [
             "nmap", "-n", "-sU", "--top-ports", "50", "-sV", "--version-light",
@@ -991,8 +987,7 @@ def nikto_checks(report: Report, records: list[dict[str, Any]]) -> None:
         report.write("Nikto: no web endpoints.")
         return
     if not yes_no(
-        f"Запустить Nikto для {len(targets)} web endpoints? Это может занять много времени.",
-        False,
+        f"Запустить Nikto для {len(targets)} web endpoints? Это может занять много времени."
     ):
         report.write("Nikto declined.")
         return
@@ -1016,8 +1011,7 @@ def local_audit(report: Report) -> None:
         report.write("No local host security-audit utilities installed.")
         return
     if not yes_no(
-        f"Запустить локальный аудит Kali ({', '.join(x[0] for x in tasks)})? Это долгая команда.",
-        False,
+        f"Запустить локальный аудит Kali ({', '.join(x[0] for x in tasks)})? Это долгая команда."
     ):
         report.write("Local host audit declined.")
         return
