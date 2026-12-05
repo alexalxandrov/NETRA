@@ -159,7 +159,7 @@ class MainWindow(QMainWindow):
         brand = QLabel("NETRA")
         brand.setObjectName("brand")
         side.addWidget(brand)
-        sub = QLabel("NETWORK OBSERVATORY")
+        sub = QLabel(self.t("observatory"))
         sub.setObjectName("eyebrow")
         side.addWidget(sub)
         side.addSpacing(22)
@@ -176,7 +176,7 @@ class MainWindow(QMainWindow):
             self.nav[key] = button
             self.stack.addWidget(self._make_page(key))
         side.addStretch()
-        side.addWidget(QLabel("LOCAL · OFFLINE · NO AI"))
+        side.addWidget(QLabel(self.t("local_offline")))
         outer.addWidget(sidebar)
 
         content = QVBoxLayout()
@@ -187,7 +187,7 @@ class MainWindow(QMainWindow):
         topbox = QHBoxLayout(top)
         self.page_title = QLabel(self.t("overview"))
         self.page_title.setStyleSheet("font-size:18px;font-weight:700")
-        self.live_label = QLabel("●  IDLE")
+        self.live_label = QLabel(self.t("live_idle"))
         self.live_label.setObjectName("muted")
         topbox.addWidget(self.page_title)
         topbox.addStretch()
@@ -235,7 +235,7 @@ class MainWindow(QMainWindow):
             box.addWidget(title)
             box.addWidget(desc)
             layout.addWidget(intro)
-            self.overview_table = self._table(["Time", "Event", "Severity", "Details"])
+            self.overview_table = self._table([self.t("time_col"), self.t("event_col"), self.t("severity"), self.t("details")])
             layout.addWidget(self.overview_table, 1)
         elif key == "capture":
             card = QFrame()
@@ -285,11 +285,11 @@ class MainWindow(QMainWindow):
             form.addWidget(self.scan_progress)
             layout.addWidget(card)
             layout.addWidget(self._table([self.t("time"), self.t("source"), self.t("destination"),
-                                          self.t("protocol"), self.t("length"), "Info"]), 1)
+                                          self.t("protocol_col"), self.t("length"), self.t("info")]), 1)
             self.capture_table = layout.itemAt(1).widget()
         elif key == "packets":
             self.packet_table = self._table(["#", self.t("time"), self.t("source"), self.t("destination"),
-                                             self.t("protocol"), self.t("length"), "Info"])
+                                             self.t("protocol_col"), self.t("length"), self.t("info")])
             layout.addWidget(self.packet_table, 1)
         elif key in ("networks", "devices", "services", "sessions"):
             if key == "sessions":
@@ -303,10 +303,10 @@ class MainWindow(QMainWindow):
                 wifi_row.addStretch()
                 layout.addLayout(wifi_row)
             headers = {
-                "networks": ["In use", "SSID", "BSSID", "Channel", "Frequency MHz", "Signal %", "Security", "First seen", "Last seen"],
-                "devices": ["IP", "MAC", "Hostname", "Vendor", "OS guess", "First seen", "Last seen"],
-                "services": ["IP", "Protocol", "Port", "State", "Service", "Product", "Version"],
-                "sessions": ["Start", "Source", "Destination", "Protocol", "Packets", "Bytes"],
+                "networks": [self.t("in_use"), self.t("ssid"), self.t("bssid"), self.t("channel"), self.t("frequency_mhz"), self.t("signal_pct"), self.t("security"), self.t("first_seen"), self.t("last_seen")],
+                "devices": [self.t("ip"), self.t("mac"), self.t("hostname"), self.t("vendor"), self.t("os_guess"), self.t("first_seen"), self.t("last_seen")],
+                "services": [self.t("ip"), self.t("protocol_col"), self.t("port"), self.t("state_col"), self.t("service"), self.t("product"), self.t("version")],
+                "sessions": [self.t("start_col"), self.t("source_col"), self.t("destination"), self.t("protocol_col"), self.t("packets_col"), self.t("bytes_col")],
             }
             table = self._table(headers[key])
             setattr(self, key + "_table", table)
@@ -322,7 +322,7 @@ class MainWindow(QMainWindow):
             box.addWidget(QLabel(self.t("offline_workspace")))
             box.addWidget(QLabel(self.t("offline_desc")))
             layout.addWidget(card)
-            layout.addWidget(self._table(["Artifact", "Type", "SHA-256", "Source", "Status"]), 1)
+            layout.addWidget(self._table([self.t("artifact"), self.t("type_col"), self.t("sha256"), self.t("source_col"), self.t("status_col")]), 1)
         elif key == "exports":
             card = QFrame()
             card.setObjectName("card")
@@ -390,7 +390,7 @@ class MainWindow(QMainWindow):
         tools_menu.addAction(refresh_action)
         help_menu = bar.addMenu(self.t("help"))
         about = QAction(self.t("about"), self)
-        about.triggered.connect(lambda: QMessageBox.about(self, "NETRA", "NETRA 0.1.0\nLocal-first network observatory\nNo AI · No cloud · No telemetry"))
+        about.triggered.connect(lambda: QMessageBox.about(self, "NETRA", self.t("about_text")))
         help_menu.addAction(about)
 
     def _navigate(self, key):
@@ -498,7 +498,7 @@ class MainWindow(QMainWindow):
             self.start_button.setEnabled(True)
             self.stop_button.setEnabled(False)
             self.capture_progress.setVisible(False)
-            self.live_label.setText("●  IDLE")
+            self.live_label.setText(self.t("live_idle"))
             self._log(self.t("capture_stopped") + f" · exit={code}", "success" if code == 0 else "warning")
         else:
             if mode == "wifi":
@@ -569,7 +569,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self.capture_progress.setVisible(True)
-        self.live_label.setText("●  CAPTURING")
+        self.live_label.setText(self.t("live_capture"))
         self._log(f"[PCAPNG] TShark is retaining original packets: {self.capture_path}", "success")
         self._log(f"[CAPTURE] {self.t('capture_started')} · interface={interface}", "success")
         self.store.event("capture", "Live capture started")
