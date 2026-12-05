@@ -1,8 +1,8 @@
 import json
 import pytest
 
-from netra.cli import create_run_dir, main
-from netra.core.fieldrun import (Report, detect_interface, detect_scopes, discover_hosts, parse_nmap_xml, potential_entry_points, quick_port_scan, validate_scope)
+from netra.cli import create_run_dir, main, prompt_output_root
+from netra.core.fieldrun import (Report, detect_scopes, discover_hosts, parse_nmap_xml, potential_entry_points, prompt_integer, quick_port_scan, select_scopes, select_interface, validate_scope, yes_no)
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -28,14 +28,11 @@ def test_cli_module_does_not_import_qt():
     assert "PySide6" not in sys.modules
 
 
-def test_create_run_dir_uses_visible_default_not_local(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("NETRA_OUTPUT_DIR", raising=False)
+def test_create_run_dir_uses_explicit_operator_path(tmp_path):
+    root = tmp_path / "operator-selected-results"
+    result = create_run_dir(root)
 
-    result = create_run_dir()
-
-    assert result.parent == tmp_path / "NETRA_Results"
-    assert ".local" not in str(result)
+    assert result.parent == root
     assert result.is_dir()
     assert result.stat().st_mode & 0o777 == 0o700
 
@@ -102,20 +99,30 @@ def test_detect_scopes_auto_reads_subnet_from_selected_default_route_interface(t
 
     assert scopes == ["192.168.50.0/24"]
 
-def test_interface_auto_selects_default_route_device(tmp_path, monkeypatch):
-    import netra.core.fieldrun as fieldrun
-
+def test_interface_selection_requires_explicit_number(tmp_path, monkeypatch):
     report = Report(tmp_path / "report.txt")
-    monkeypatch.setattr(
-        fieldrun, "_probe",
-        lambda command, timeout=10: (0, '[{"dev":"wlan0","metric":100}]')
-    )
-    monkeypatch.setattr(
-        report, "capture_command",
-        lambda label, command, timeout=300: (0, "1. wlan0 (Linux cooked)", ""),
-    )
 
-    assert detect_interface(report) == "wlan0"
+    def fake_capture(label, command, timeout=300):
+        if command == ["ip", "-j", "link", "show"]:
+            return 0, json.dumps([{"ifname": "wlan0", "operstate": "UP"}]), ""
+        if command == ["tshark", "-D"]:
+            return 0, "1. wlan0 (Linux cooked)", ""
+        raise AssertionError(command)
+
+    def fake_probe(command, timeout=10):
+        if command == ["ip", "-j", "-4", "addr", "show"]:
+            return 0, json.dumps([{
+                "ifname": "wlan0",
+                "addr_info": [{"family": "inet", "local": "192.168.50.10", "prefixlen": 24}],
+            }])
+        if command == ["iw", "dev"]:
+            return 0, "phy#0\n    Interface wlan0\n        type managed"
+        raise AssertionError(command)
+
+    monkeypatch.setattr(report, "capture_command", fake_capture)
+    monkeypatch.setattr("netra.core.fieldrun._probe", fake_probe)
+    monkeypatch.setattr("builtins.input", lambda _: "1")
+    assert select_interface(report) == ("wlan0", True)
     report.close()
 
 
@@ -171,3 +178,48 @@ def test_cli_rejects_all_command_line_arguments(arguments, capsys):
     captured = capsys.readouterr()
     assert "не принимает аргументы" in captured.err
     assert "netra" in captured.err
+
+
+def test_yes_no_requires_explicit_nonempty_answer(monkeypatch, capsys):
+    answers = iter(["", "maybe", "да"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert yes_no("Разрешить?") is True
+    captured = capsys.readouterr()
+    assert "Пустой ответ не принимается" in captured.out
+
+
+def test_yes_no_accepts_explicit_no(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda _: "нет")
+    assert yes_no("Разрешить?") is False
+
+
+def test_prompt_integer_rejects_blank_and_out_of_range(monkeypatch, capsys):
+    answers = iter(["", "0", "15"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert prompt_integer("Duration", 1, 20) == 15
+    captured = capsys.readouterr()
+    assert "Пустой ответ не принимается" in captured.out
+
+
+def test_select_scopes_requires_explicit_selection(tmp_path, monkeypatch):
+    report = Report(tmp_path / "report.txt")
+    answers = iter(["", "3", "2,1"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    selected = select_scopes(report, ["192.168.10.0/24", "10.0.0.0/24"])
+    report.close()
+    assert selected == ["10.0.0.0/24", "192.168.10.0/24"]
+
+
+def test_select_scopes_accepts_explicit_skip(tmp_path, monkeypatch):
+    report = Report(tmp_path / "report.txt")
+    monkeypatch.setattr("builtins.input", lambda _: "0")
+    assert select_scopes(report, ["192.168.10.0/24"]) == []
+    report.close()
+
+
+def test_prompt_output_root_rejects_blank_and_relative_path(tmp_path, monkeypatch):
+    answers = iter(["", "relative/path", str(tmp_path / "chosen")])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    selected = prompt_output_root()
+    assert selected == tmp_path / "chosen"
+    assert selected.is_dir()
