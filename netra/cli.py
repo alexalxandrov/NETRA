@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import TextIO
 
-from .core.toolbox import collect_tool_inventory, run_logged_command, run_supplemental_checks, run_system_diagnostics
+from .core.toolbox import collect_tool_inventory, record_tool_event, run_logged_command, run_supplemental_checks, run_system_diagnostics
 
 APP = "NETRA"
 VERSION = "0.4.0"
@@ -713,8 +713,22 @@ def main(argv: list[str] | None = None) -> int:
         f"  Локальная диагностика: {sum(rc == 0 for rc in diagnostic_results.values())}/"
         f"{len(diagnostic_results)} команд завершились успешно"
     )
+    capture_started_at = dt.datetime.now().astimezone().isoformat()
+    capture_started_clock = time.monotonic()
     capture_rc = (capture_monitor_auto(interface, seconds, pcap, out) if monitor
                   else capture(interface, seconds, pcap, "network"))
+    capture_command = (
+        ["NETRA-WIFI-MONITOR-AUTO", "--interface", interface, "--duration-seconds", str(seconds)]
+        if monitor else
+        ["tshark", "-i", interface, "-a", f"duration:{seconds}", "-w", str(pcap)]
+    )
+    record_tool_event(
+        out, "traffic_capture", capture_command, capture_started_at,
+        time.monotonic() - capture_started_clock, capture_rc,
+        {"mode": "monitor" if monitor else "network",
+         "pcapng": str(pcap), "pcapng_exists": pcap.exists(),
+         "pcapng_bytes": pcap.stat().st_size if pcap.exists() else 0},
+    )
     if capture_rc not in (0, 2, 130):
         print(f"{YELLOW}TShark завершился с кодом {capture_rc}; проверяю, остался ли пригодный PCAPNG.{RESET}")
     if not pcap.exists() or pcap.stat().st_size < 64:
