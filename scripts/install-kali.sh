@@ -10,7 +10,7 @@ if ! command -v apt-get >/dev/null 2>&1; then
 fi
 
 sudo apt-get update
-sudo apt-get install -y python3 python3-venv python3-pyside6.qtwidgets python3-pyside6.qtcore python3-setuptools python3-wheel tshark wireshark-common nmap
+sudo apt-get install -y python3 python3-venv python3-pyside6.qtwidgets python3-pyside6.qtgui python3-pyside6.qtcore python3-setuptools python3-wheel tshark wireshark-common nmap
 
 python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
