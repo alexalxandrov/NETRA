@@ -88,3 +88,29 @@ TEXT["ru"].update({
     "forensic_desc": "Исходные захваты, локальные записи, журналы и манифест целостности",
     "language_restart": "Перезапустите NETRA, чтобы применить перевод всего интерфейса.",
 })
+
+
+TEXT["en"].update({
+    "time_col":"Time","event_col":"Event","severity":"Severity","details":"Details",
+    "info":"Info","in_use":"In use","ssid":"SSID","bssid":"BSSID","channel":"Channel",
+    "frequency_mhz":"Frequency MHz","signal_pct":"Signal %","security":"Security",
+    "first_seen":"First seen","last_seen":"Last seen","ip":"IP","mac":"MAC",
+    "hostname":"Hostname","vendor":"Vendor","os_guess":"OS guess","protocol_col":"Protocol",
+    "port":"Port","state_col":"State","service":"Service","product":"Product","version":"Version",
+    "start_col":"Start","packets_col":"Packets","bytes_col":"Bytes","artifact":"Artifact",
+    "type_col":"Type","sha256":"SHA-256","source_col":"Source","status_col":"Status",
+    "local_offline":"LOCAL · OFFLINE · NO AI","live_idle":"●  IDLE","live_capture":"●  CAPTURING",
+    "about_text":"NETRA 0.1.0\nLocal-first network observatory\nNo AI · No cloud · No telemetry",
+})
+TEXT["ru"].update({
+    "time_col":"Время","event_col":"Событие","severity":"Важность","details":"Подробности",
+    "info":"Информация","in_use":"Активна","ssid":"SSID","bssid":"BSSID","channel":"Канал",
+    "frequency_mhz":"Частота, МГц","signal_pct":"Сигнал, %","security":"Защита",
+    "first_seen":"Впервые","last_seen":"Последний раз","ip":"IP","mac":"MAC",
+    "hostname":"Имя узла","vendor":"Производитель","os_guess":"Предполагаемая ОС","protocol_col":"Протокол",
+    "port":"Порт","state_col":"Состояние","service":"Служба","product":"Продукт","version":"Версия",
+    "start_col":"Начало","packets_col":"Пакеты","bytes_col":"Байты","artifact":"Артефакт",
+    "type_col":"Тип","sha256":"SHA-256","source_col":"Источник","status_col":"Статус",
+    "local_offline":"ЛОКАЛЬНО · ОФЛАЙН · БЕЗ ИИ","live_idle":"●  ОЖИДАНИЕ","live_capture":"●  ЗАХВАТ",
+    "about_text":"NETRA 0.1.0\nЛокальная сетевая обсерватория\nБез ИИ · Без облака · Без телеметрии",
+})
