@@ -49,8 +49,11 @@ QPushButton#nav { text-align:left; background:transparent; border:0; padding:10p
 QPushButton#nav:checked { background:#19334a; color:#8be0e0; border-left:3px solid #24b7b0; }
 QPushButton#subtle { background:transparent; border:0; color:#91a5bc; padding:4px 8px; }
 QLineEdit, QComboBox { background:#0b1521; border:1px solid #2a3b50; border-radius:6px; padding:8px; color:#e4edf7; }
-QTableWidget { background:#0d1723; alternate-background-color:#101e2c; gridline-color:#1e3044; border:1px solid #203147; border-radius:7px; }
-QHeaderView::section { background:#142337; color:#93a9c1; padding:8px; border:0; border-bottom:1px solid #2b4058; }
+QTableWidget { background:#0d1723; alternate-background-color:#101e2c; gridline-color:#1e3044; border:1px solid #203147; border-radius:7px; selection-background-color:#24516d; selection-color:#ffffff; outline:0; }
+QTableWidget::item { padding:5px 7px; border-bottom:1px solid #172638; }
+QTableWidget::item:hover { background:#1a3044; }
+QHeaderView::section { background:#142337; color:#93a9c1; padding:10px 8px; border:0; border-bottom:1px solid #2b4058; font-weight:700; }
+QTableCornerButton::section { background:#142337; border:0; }
 QProgressBar { background:#142337; border:0; border-radius:4px; height:7px; text-align:center; }
 QProgressBar::chunk { background:#23aaa5; border-radius:4px; }
 QTextEdit#terminal { background:#080d14; color:#d5deea; border:1px solid #1b2a3a; border-radius:7px; font-family:'JetBrains Mono','DejaVu Sans Mono',monospace; font-size:12px; }
@@ -75,8 +78,10 @@ QPushButton#danger { background:#f7e4e7; color:#922f40; border-color:#e2b8c0; }
 QPushButton#nav { text-align:left; background:transparent; border:0; padding:10px 12px; color:#435c74; }
 QPushButton#nav:checked { background:#d4e6ef; color:#075f68; border-left:3px solid #078a8c; }
 QLineEdit, QComboBox { background:white; border:1px solid #c6d3df; border-radius:6px; padding:8px; color:#172638; }
-QTableWidget { background:white; alternate-background-color:#f4f7fa; gridline-color:#dce4eb; border:1px solid #d4dee8; border-radius:7px; }
-QHeaderView::section { background:#e8eef4; color:#526a81; padding:8px; border:0; }
+QTableWidget { background:white; alternate-background-color:#f4f7fa; gridline-color:#dce4eb; border:1px solid #d4dee8; border-radius:7px; selection-background-color:#c9e2ef; selection-color:#102b40; outline:0; }
+QTableWidget::item { padding:5px 7px; border-bottom:1px solid #e7edf2; }
+QTableWidget::item:hover { background:#e9f2f8; }
+QHeaderView::section { background:#e8eef4; color:#526a81; padding:10px 8px; border:0; font-weight:700; }
 QTextEdit#terminal { background:#101722; color:#d5deea; border:1px solid #26384b; border-radius:7px; font-family:monospace; }
 QStatusBar { background:#e7edf3; color:#61758a; }
 """
@@ -448,6 +453,11 @@ class MainWindow(QMainWindow):
         table.setAlternatingRowColors(True)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setMouseTracking(True)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(31)
         table.setSortingEnabled(True)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         table.horizontalHeader().setStretchLastSection(True)
@@ -896,6 +906,7 @@ class MainWindow(QMainWindow):
                 for _ in range(overflow):
                     table.removeRow(0)
             finally:
+                table.setSortingEnabled(True)
                 table.setUpdatesEnabled(True)
                 table.viewport().update()
         self._filter_packet_rows()
