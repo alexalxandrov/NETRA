@@ -17,7 +17,7 @@ def parse_tshark_interfaces(raw: str) -> list[str]:
     """Parse numbered TShark interfaces, ignoring optional descriptions."""
     names = []
     for line in raw.splitlines():
-        match = re.match(r"^\\s*\\d+[.)]\\s+(\\S+)", line)
+        match = re.match(r"^\s*\d+[.)]\s+(\S+)", line)
         if match:
             names.append(match.group(1))
     return names
