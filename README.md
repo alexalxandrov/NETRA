@@ -1,62 +1,102 @@
-# NETRA 0.4.0
+# NETRA 0.5.0
 
-NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-only network capture, DPI, local-network inventory and defensive assessment workflow for Kali Linux and Debian.
+NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-only network capture, DPI and authorized local-network assessment workflow for Kali Linux and Debian.
 
-The interface uses ANSI styling and Python's standard library. There is no GUI, Qt, Docker or mandatory Python package dependency.
+The default run is automated. NETRA selects the interface using the default route, detects the local subnet from that interface, checks the available Kali toolchain and proposes installing missing recommended diagnostic packages.
 
-## Main workflow
+## Exactly two evidence files
 
-1. Select ordinary Network capture or Wi-Fi Monitor AUTO.
-2. Select the interface and specify the capture duration in minutes.
-3. NETRA captures the original traffic to PCAPNG. Packet analysis and active network discovery do not run during this capture stage.
-4. Before capture, NETRA records a local system snapshot and inventories the Kali toolchain.
-5. After capture, TShark runs offline DPI and packet analysis.
-6. NETRA proposes the selected interface's local IPv4 subnet. The operator confirms the private/link-local target scope.
-7. Nmap discovers live hosts and inventories TCP ports/services. Safe NSE checks, potential-entry-point heuristics and the existing optional Nikto/Metasploit version checks follow.
-8. Supplemental checks can correlate detected software versions with the local SearchSploit database, inspect TLS and web services, and audit the local Kali host.
+Every successful run directory contains exactly:
 
-## Visible results directory
+- `report.txt` — complete human-readable report, command lines, stdout/stderr, exit codes, duration, tool inventory, local diagnostics, packet analysis and reconnaissance results.
+- `traffic_capture.pcapng` — original packet capture (or converted passive Wi-Fi capture in monitor mode).
 
-By default, runs are stored in a normal, visible directory:
+No individual tool logs, XML files, JSON inventories, debug sidecars or intermediate scan reports are left in the run directory. Nmap XML is parsed in memory and its command output is embedded in the report. Temporary working files are created only under the system temporary directory and removed after use.
+
+Default location:
 
     ~/NETRA_Results/NETRA_YYYYMMDD_HHMMSS/
 
-There is no capture/report storage in `.local`.
-
-Choose another directory:
+Choose another results root:
 
     netra --output-dir ~/Documents/NETRA
-    NETRA_OUTPUT_DIR=~/Documents/NETRA netra
 
-Each run creates a separate timestamped directory. Existing runs are never overwritten.
+The directory and both evidence files are local. Packet captures and reports can contain sensitive network information.
 
-## Tool inventory and debugging
+## Automated workflow
 
-NETRA maintains an extensible catalogue of 70+ Kali/Linux security and diagnostics tools. It records which utilities are installed, their paths, selected version strings, execution policy and purpose. The catalogue has no fixed maximum; new reviewed tool adapters can be added without redesigning the workflow.
+1. Inventory installed Kali tools and the Debian package database.
+2. Offer to install all missing recommended diagnostic packages from the configured APT repositories.
+3. Select the interface carrying the default route, with fallback to an interface carrying a private IPv4 address.
+4. Detect all bounded private/link-local IPv4 subnets assigned to that interface.
+5. Collect local system/network diagnostics: addresses, routes, neighbour cache, sockets, processes, wireless capabilities, radio state, NetworkManager and DNS resolver.
+6. Capture traffic to PCAPNG. The capture duration defaults to five minutes.
+7. Run offline DPI with TShark: protocol hierarchy, TCP/UDP conversations, IP endpoints, expert diagnostics, packet-field index and verbose dissection for the first 3000 frames. Capinfos and tcpdump provide independent capture inspection where installed.
+8. Ask once whether to perform active checks against the automatically detected local subnet(s).
+9. If approved, Nmap first runs host discovery with `-sn` (no port inventory in this phase). Results are cross-checked with installed `arp-scan` and `fping`.
+10. Nmap then runs a quick `-F` service scan of the 100 most common TCP ports, with lightweight version identification.
+11. Metasploit's selected auxiliary version-identification modules run directly after the fast service scan, before any optional long port sweeps.
+12. The report adds potential exposure indicators, safe-category NSE results, RPC/NFS/SMB metadata, TLS checks, web fingerprints and local SearchSploit references.
+13. Optional long-running commands are offered separately: Metasploit, Nikto, local host audit, full TCP 1–65535 sweep and UDP top-50 scan.
 
-Files include:
+## Minimal interaction
 
-- `tool_inventory.txt` and `tool_inventory.json` — available/missing tool catalogue.
-- `installed_packages.txt` — complete dpkg package/version inventory when dpkg is available.
-- `debug_environment.txt/.json` — OS, Python, interface and diagnostic summary.
-- `debug_*.txt` — local network, routes, neighbours, sockets, wireless, radio and resolver snapshots.
-- `tool_debug.jsonl` — machine-readable command, start/end time, duration, exit code, stdout/stderr filenames and errors for every adapter command.
-- `tool_execution_matrix.txt` — final status of every catalogue item: executed, missing, not applicable/not approved, or manual-only.
-- `<tool>.debug.txt` and `<tool>.stderr.txt` — per-command execution metadata and separate stderr.
-- `terminal.log` — complete interactive terminal transcript.
-- `capture_process.txt`, `airmon_*.txt`, `airodump_process.txt` — capture and monitor-mode process logs.
-- `traffic_capture.pcapng` — original raw capture.
-- `protocol_hierarchy.txt`, `tcp_conversations.txt`, `udp_conversations.txt`, `ip_endpoints.txt`, `expert_diagnostics.txt`, `packet_dissection.txt`, `packets_index.txt` — offline traffic analysis.
-- `nmap_*.txt`, `hosts_up.txt`, `potential_entry_points.txt`, `nmap_safe_nse.txt` — network assessment.
-- `searchsploit_*.txt` — local exploit-reference matches for detected product/version strings; references only, never executed.
-- `fping_alive_hosts.txt`, `arp_scan_local_scope.txt` — alternate discovery passes inside the already confirmed local IPv4 range, if approved and installed.
-- `rpcinfo_*.txt`, `showmount_*.txt`, `smbclient_*.txt` — metadata queries only for corresponding services already found by Nmap, after confirmation.
-- `capinfos_capture.txt`, `tcpdump_capture_headers.txt` — independent offline inspection of the saved PCAPNG.
-- `sslscan_*.txt` / `testssl_*.txt`, `whatweb_*.txt`, `wafw00f_*.txt` — supplemental TLS and web fingerprints, only after confirmation.
-- `host_audit_*.txt` — local Lynis/rootkit indicator reports, only after confirmation.
-- `summary.txt` — final report and artifact inventory.
+NETRA no longer asks the operator to choose menus, interfaces or subnets. It asks only when an operation needs consent:
 
-The evidence directory is created with owner-only permissions. It may contain packet contents, IP addresses, SSIDs, hostnames and other sensitive information. Protect it accordingly. NETRA does not upload evidence.
+- Install missing recommended diagnostic packages.
+- Start the time-bounded packet capture.
+- Approve or decline active local-network assessment.
+- Confirm commands expected to run for a long time (Metasploit, Nikto, local host audit, full TCP sweep, UDP sweep).
+- With `--monitor`, confirm the temporary Wi-Fi disconnect required to enter monitor mode.
+
+The default capture length is five minutes. Change it without an interactive prompt:
+
+    netra --duration-minutes 10
+
+Use a specific interface or local target only when automatic selection is unsuitable:
+
+    netra --interface eth0
+    netra --target 192.168.1.0/24
+
+The target override is still validated as a private/link-local IPv4 range.
+
+## Scan order and performance
+
+The two Nmap phases are deliberately separate:
+
+- Host discovery: `nmap -sn` with ICMP, TCP, UDP and local ARP discovery probes; no port inventory is performed in this phase.
+- Fast service inventory: `nmap -F -sV --version-light`, using the 100 most common TCP ports.
+
+This keeps the common service scan short so Metasploit version checks are not queued behind a large port sweep. A full TCP scan of ports 1–65535 and a UDP top-50 scan are separate optional long-running operations, performed only after the quick results and Metasploit checks.
+
+## Tool availability and installation
+
+At startup NETRA checks the tool catalogue and groups missing recommended tools by APT package. One approval installs all supported missing packages. The catalogue includes 80+ Kali/Linux utilities; tools that are not safe or appropriate for automatic operation remain inventory-only.
+
+Examples of diagnostics and adapters include TShark, Nmap, tcpdump, capinfos, arp-scan, netdiscover, fping, iw/aircrack-ng monitor utilities, DNS tools, TLS scanners, WhatWeb, WAFW00F, Nikto, SearchSploit, Metasploit auxiliary version scanners, SMB/RPC/NFS clients and local host auditors.
+
+The report records each command, arguments, start/finish time, duration, exit code, stdout and stderr. This execution detail is embedded in the report rather than emitted as separate debug files.
+
+## Capture modes
+
+Default mode captures on the automatically selected managed interface.
+
+Optional passive Wi-Fi monitor mode:
+
+    netra --monitor
+
+Monitor mode temporarily disconnects the selected Wi-Fi adapter, uses airodump-ng for passive channel hopping, converts the resulting capture to the single final PCAPNG and attempts to restore managed mode and the previous NetworkManager connection. A single radio cannot monitor all channels continuously. Encrypted Wi-Fi payloads remain encrypted without valid decryption material.
+
+## Scope and execution policy
+
+- Active network scans are restricted to automatically detected or explicitly supplied private/link-local IPv4 subnets.
+- Each subnet must contain no more than 4096 addresses in this release.
+- High-impact or attack-oriented tools are not launched automatically.
+- Metasploit is limited to auxiliary version-identification modules. SearchSploit performs local reference lookup only.
+- No exploit modules, payloads, credential attacks, brute force, deauthentication, packet injection or DoS checks are run.
+- Nmap safe-category scripts and service-specific metadata queries are used only after the operator approves active local-network assessment.
+- Full TCP and UDP sweeps require an additional confirmation because they can take significantly longer.
+- Exposure findings are indicators for review, not proof of vulnerability or compromise.
 
 ## Install
 
@@ -65,51 +105,11 @@ The evidence directory is created with owner-only permissions. It may contain pa
     bash scripts/install-kali.sh
     netra
 
-Install a broader set of optional diagnostics and assessment tools:
-
-    NETRA_INSTALL_EXTENDED_TOOLS=1 bash scripts/install-kali.sh
-
-Optionally install Metasploit Framework (large package):
-
-    NETRA_INSTALL_METASPLOIT=1 bash scripts/install-kali.sh
-
-The extended installer checks the configured repositories and skips package names that are unavailable. The tool inventory will show which tools remain missing.
-
-## Capture modes
-
-- **Network** captures on a normal IP interface.
-- **Wi-Fi Monitor AUTO** uses `airmon-ng` to enable monitor mode and `airodump-ng` for passive channel hopping, then attempts to restore the original managed mode and NetworkManager connection. Switching modes temporarily interrupts Wi-Fi and requires confirmation.
-- Monitor visibility depends on the adapter, driver, regulatory state and channel. A single radio hops between channels and cannot capture every channel continuously. Encrypted Wi-Fi payloads remain encrypted without valid decryption material.
-
-## Tool execution policy
-
-The inventory is broad, but execution is governed by each tool's policy:
-
-- **automatic** — local snapshots, offline packet analysis and non-invasive local diagnostics.
-- **approved** — a relevant, bounded check that NETRA may run after the applicable confirmation and scope checks.
-- **manual-only** — detected and documented, but never automatically executed. This includes high-rate scanners, packet-crafting/interception tools, password-attack tools, fuzzers, exploit frameworks and directory brute-force utilities.
-
-NETRA does not automatically run exploits, payloads, credential attacks, brute force, deauthentication, packet injection, DoS or high-rate Internet scans. SearchSploit is used only as a local reference database; no returned exploit is executed.
-
-## Scope
-
-- Active discovery and service inventory remain restricted to private or link-local IP/CIDR scopes, up to 4096 addresses in this release.
-- The operator must confirm the local target before host discovery/full TCP inventory.
-- Nmap inventories TCP ports 1–65535 with service/version detection. Safe-category NSE scripts are used for additional service posture checks.
-- Nikto, TLS and web fingerprint checks create network requests; run them only on systems you are authorized to assess.
-- Metasploit integration remains limited to selected auxiliary version-identification modules.
-- The number of tool adapters is not capped. Network target scope and scan rates are deliberately bounded rather than unlimited.
-
-## Requirements
-
-- Python 3.11+
-- TShark/Wireshark CLI
-- Nmap
-- Optional: aircrack-ng, arp-scan, netdiscover, fping, mtr/traceroute, DNS utilities, Lynis, chkrootkit, rkhunter, WhatWeb, WAFW00F, sslscan, SearchSploit, Nikto and Metasploit
+The installer installs the base capture stack. On first run, NETRA detects and offers to install missing recommended diagnostic packages. It uses system Python; no venv, Qt or Docker is required.
 
 ## Development
 
     pytest -q
     python -m build
 
-NETRA is an evidence-collection and defensive assessment aid, not a guarantee of complete visibility or a vulnerability verdict.
+NETRA is an evidence collection and defensive assessment aid, not a guarantee of complete visibility or a vulnerability verdict.
