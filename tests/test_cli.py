@@ -1,7 +1,7 @@
 import json
 import pytest
 
-from netra.cli import create_run_dir
+from netra.cli import create_run_dir, main
 from netra.core.fieldrun import (Report, detect_interface, detect_scopes, discover_hosts, parse_nmap_xml, potential_entry_points, quick_port_scan, validate_scope)
 
 
@@ -155,3 +155,19 @@ def test_fast_port_scan_uses_nmap_fast_profile_and_service_detection(tmp_path):
     report.close()
     assert records[0]["services"][0]["product"] == "OpenSSH"
 
+
+
+@pytest.mark.parametrize("arguments", [
+    ["--version"],
+    ["--monitor"],
+    ["--duration-minutes", "10"],
+    ["--interface", "eth0"],
+    ["--target", "192.168.1.0/24"],
+    ["--output-dir", "/tmp/netra"],
+    ["unexpected-positional"],
+])
+def test_cli_rejects_all_command_line_arguments(arguments, capsys):
+    assert main(arguments) == 2
+    captured = capsys.readouterr()
+    assert "не принимает аргументы" in captured.err
+    assert "netra" in captured.err
