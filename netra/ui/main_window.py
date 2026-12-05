@@ -823,6 +823,9 @@ class MainWindow(QMainWindow):
         self._run_command("nmap", args, "nmap")
 
     def _export_json(self, profile):
+        if profile == "FULL FORENSIC" and self.capture_active:
+            QMessageBox.warning(self, "NETRA", "Stop live capture before creating a consistent full forensic archive.")
+            return
         if profile == "FULL FORENSIC":
             path, _ = QFileDialog.getSaveFileName(self, "Export full NETRA archive", "netra-full-forensic.zip", "ZIP archive (*.zip)")
             if not path:
