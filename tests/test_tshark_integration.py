@@ -36,3 +36,22 @@ def test_tshark_can_write_pcapng_and_emit_fields_in_one_pass(tmp_path):
     assert "192.0.2.1" in result.stdout
     assert "198.51.100.2" in result.stdout
     assert output.read_bytes().startswith(bytes.fromhex("0a0d0d0a"))
+
+
+def test_capture_fields_used_by_netra_are_accepted(tmp_path):
+    tshark = shutil.which("tshark")
+    if not tshark:
+        pytest.skip("tshark is not installed")
+    source = tmp_path / "fields.pcap"
+    _write_one_packet(source)
+    result = subprocess.run(
+        [
+            tshark, "-n", "-r", str(source), "-T", "fields",
+            "-E", "separator=/t", "-E", "quote=d",
+            "-e", "frame.number", "-e", "_ws.col.info",
+            "-e", "arp.src.proto_ipv4", "-e", "arp.src.hw_mac",
+            "-e", "arp.dst.proto_ipv4", "-e", "arp.dst.hw_mac",
+        ],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
