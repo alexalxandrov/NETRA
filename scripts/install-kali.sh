@@ -19,7 +19,7 @@ if ! sudo apt-get update; then
   fi
 fi
 
-sudo apt-get install -y python3 python3-setuptools python3-wheel tshark wireshark-common nmap iw nikto
+sudo apt-get install -y python3 python3-setuptools python3-wheel tshark wireshark-common nmap iw aircrack-ng nikto
 
 if [[ "${NETRA_INSTALL_METASPLOIT:-0}" == "1" ]]; then
   sudo apt-get install -y metasploit-framework

@@ -1,5 +1,5 @@
 import pytest
-from netra.cli import private_target
+from netra.cli import private_target, write_potential_entry_points
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -28,3 +28,20 @@ def test_private_target_rejects_oversized_private_range():
 def test_cli_module_does_not_import_qt():
     import sys
     assert "PySide6" not in sys.modules
+
+
+def test_potential_entry_points_report_flags_exposed_admin_services(tmp_path):
+    records = [{
+        "address": "192.168.1.20",
+        "services": [
+            {"state": "open", "port": 23, "protocol": "tcp", "name": "telnet", "product": "BusyBox"},
+            {"state": "open", "port": 443, "protocol": "tcp", "name": "https", "product": "nginx"},
+            {"state": "closed", "port": 3389, "protocol": "tcp", "name": "ms-wbt-server"},
+        ],
+    }]
+    write_potential_entry_points(records, tmp_path)
+    report = (tmp_path / "potential_entry_points.txt").read_text()
+    assert "192.168.1.20:23" in report
+    assert "TELNET" in report
+    assert "192.168.1.20:443" in report
+    assert "192.168.1.20:3389" not in report
