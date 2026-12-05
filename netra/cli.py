@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import TextIO
 
-from .core.toolbox import collect_tool_inventory, record_tool_event, run_logged_command, run_supplemental_checks, run_system_diagnostics
+from .core.toolbox import (collect_tool_inventory, record_tool_event, run_logged_command, run_offline_capture_utilities, run_supplemental_checks, run_system_diagnostics, write_tool_execution_matrix)
 
 APP = "NETRA"
 VERSION = "0.4.0"
@@ -758,6 +758,8 @@ def main(argv: list[str] | None = None) -> int:
         log.close()
         return 0
     reports = analyze_capture(pcap, out)
+    extra_capture_reports = run_offline_capture_utilities(pcap, out)
+    reports.update({f"{name}_capture.txt": rc for name, rc in extra_capture_reports.items()})
 
     target = ""
     hosts: list[str] = []
@@ -791,7 +793,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{YELLOW}Нет XML с результатами полного Nmap scan — Nikto/Metasploit этапы пропущены.{RESET}")
     else:
         records = []
-    run_supplemental_checks(records, out)
+    run_supplemental_checks(records, out, interface=interface, target=target)
+    write_tool_execution_matrix(out)
     write_summary(out, pcap, target, hosts, reports)
     sys.stdout = sys.__stdout__
     sys.stderr = sys.__stderr__
