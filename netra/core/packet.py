@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from datetime import datetime, timezone
 
 FIELDS = [
@@ -10,6 +11,16 @@ FIELDS = [
     "arp.src.proto_ipv4", "arp.src.hw_mac", "arp.dst.proto_ipv4", "arp.dst.hw_mac",
 ]
 BASE_FIELD_COUNT = 15
+
+
+def parse_tshark_interfaces(raw: str) -> list[str]:
+    """Parse numbered TShark interfaces, ignoring optional descriptions."""
+    names = []
+    for line in raw.splitlines():
+        match = re.match(r"^\\s*\\d+[.)]\\s+(\\S+)", line)
+        if match:
+            names.append(match.group(1))
+    return names
 
 
 def classify_packet(row: dict) -> str:
