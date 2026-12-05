@@ -185,3 +185,25 @@ TEXT["ru"].update({
     "wifi_cache_hint":"Запускает обычное сканирование точек доступа через NetworkManager. Это не monitor mode.",
     "packet_highlight_legend":"Красный — ошибки/повреждения · янтарный — сбои TCP · оранжевый — незашифрованные службы · синий/зелёный/фиолетовый — ARP, DNS, DHCP, TLS, веб, обнаружение и управление. Нажмите на строку для подробностей.",
 })
+
+
+TEXT["en"].update({
+    "scan_local_subnet":"Discover selected subnet",
+    "no_local_subnet":"No usable IPv4 subnet was found on this interface.",
+    "select_subnet":"Choose the local subnet to discover",
+    "refresh_wifi_cache":"Scan nearby Wi-Fi networks",
+    "wifi_cache_hint":"Requests a normal NetworkManager scan of nearby access points. This is not monitor mode.",
+    "filter_packets":"Filter by IP, protocol, port or packet summary…",
+    "all_categories":"ALL CATEGORIES",
+    "packet_highlight_legend":"Red: malformed/error indicators · amber: TCP faults · orange: clear-text services · blue/green/violet: ARP, DNS, DHCP, TLS, web, discovery and management traffic. Click a row for decoded metadata.",
+})
+TEXT["ru"].update({
+    "scan_local_subnet":"Обнаружить устройства в своей подсети",
+    "no_local_subnet":"На этом интерфейсе не найдена подходящая IPv4-подсеть.",
+    "select_subnet":"Выберите локальную подсеть для обнаружения",
+    "refresh_wifi_cache":"Сканировать Wi-Fi поблизости",
+    "wifi_cache_hint":"Запускает обычное сканирование точек доступа через NetworkManager. Это не monitor mode.",
+    "filter_packets":"Фильтр: IP, протокол, порт или описание пакета…",
+    "all_categories":"ВСЕ КАТЕГОРИИ",
+    "packet_highlight_legend":"Красный — ошибки/повреждения · янтарный — сбои TCP · оранжевый — незашифрованные службы · синий/зелёный/фиолетовый — ARP, DNS, DHCP, TLS, веб, обнаружение и управление. Нажмите строку для подробностей.",
+})
