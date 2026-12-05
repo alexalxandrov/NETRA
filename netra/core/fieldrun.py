@@ -151,7 +151,7 @@ class Report:
                         show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
                         if show_on_terminal:
                             if separate_stderr and last_display_channel != channel:
-                                sys.stdout.write(f"\\n[TOOL {channel.upper()}]\\n")
+                                sys.stdout.write(f"\n[TOOL {channel.upper()}]\n")
                             last_display_channel = channel
                             sys.stdout.write(text)
                             sys.stdout.flush()
@@ -185,12 +185,14 @@ class Report:
         stdout = "".join(buffers["stdout"])
         stderr = "".join(buffers["stderr"])
         if stdout and not stdout.endswith("\n"):
-            self.write_raw("\n")
+            if not capture:
+                self.write_raw("\n")
             if not hide_machine_stdout:
                 sys.stdout.write("\n")
                 sys.stdout.flush()
         if stderr and not stderr.endswith("\n"):
-            self.write_raw("\n")
+            if not capture:
+                self.write_raw("\n")
             sys.stdout.write("\n")
             sys.stdout.flush()
         return rc, stdout, stderr, timed_out
