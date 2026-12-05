@@ -16,7 +16,7 @@
 - Normal NetworkManager nearby Wi-Fi scan (when supported) alongside passive capture; monitor mode and 802.11 frame analysis remain separate future work.
 - Per-section clearing and separately confirmed full local-data removal, preserving NETRA settings.
 - SQLite packet archive with batched writes, device memory and aggregated directional sessions.
-- NetworkManager cached Wi-Fi observations, keyed by BSSID. The refresh action uses `nmcli ... --rescan no`: it reads the existing cache and does not trigger a radio scan.
+- NetworkManager Wi-Fi observations, keyed by BSSID. The scan action uses `nmcli ... --rescan yes` to request a normal nearby access-point scan.
 - Explicit Nmap host discovery and service inventory, with target validation, confirmation, XML parsing, host/vendor/OS metadata and service history.
 - Nmap progress percentage and ETA where the installed Nmap version reports them.
 - JSON MINIMUM/STANDARD exports and a FULL FORENSIC ZIP with source files and SHA-256 manifest.
@@ -28,7 +28,7 @@
 - Python 3.11+
 - PySide6
 - Wireshark CLI tools: `tshark` (which uses the distribution's capture helper)
-- Optional: `nmcli` (NetworkManager) for cached Wi-Fi data
+- Optional: `nmcli` (NetworkManager) for nearby Wi-Fi scanning
 - Optional: `nmap` for authorized active inventory
 
 ## Run on Kali / Debian
@@ -48,6 +48,7 @@ For live packet capture, configure the distribution-managed `dumpcap` permission
 
 - Live packet capture is passive and observes only traffic visible to the selected interface. ARP-based inventory learning is also passive; in ordinary Wi-Fi client mode, visibility of other wireless clients is commonly limited by the access point and driver.
 - The Wi-Fi page can request a normal NetworkManager scan of nearby access points. This does not enable monitor mode or capture other clients' unicast traffic.
+- On Capture, automatic subnet discovery reads the selected interface's IPv4 CIDR, bounds automatic scans to at most 4096 addresses, then requests explicit authorization before Nmap host discovery. Packet/device/network rows open detail dialogs; packet filters support text and triage category.
 - Monitor mode is not yet implemented; availability depends on adapter and driver support and will be handled as a separate subsystem.
 - Nmap is a separate active action. It accepts literal IP/CIDR targets only and requires an explicit confirmation. Use it only on networks you own or are authorized to assess.
 - NETRA does not implement deauthentication, credential harvesting, brute force, exploitation or traffic injection.
