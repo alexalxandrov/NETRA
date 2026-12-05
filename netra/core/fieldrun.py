@@ -164,7 +164,7 @@ class Report:
                             show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
                             if show_on_terminal:
                                 if separate_stderr and last_display_channel != channel:
-                                    sys.stdout.write(f"\\n[TOOL {channel.upper()}]\\n")
+                                    sys.stdout.write(f"\n[TOOL {channel.upper()}]\n")
                                 last_display_channel = channel
                                 sys.stdout.write(tail)
                                 sys.stdout.flush()
