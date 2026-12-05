@@ -1,75 +1,75 @@
-# NETRA architecture
+# NETRA 0.5.0 architecture
 
-## Principles
+## Design
 
-- Terminal-only interactive application; no graphical interface or desktop launcher.
-- Local-first: captures, reports and evidence remain on the user's machine.
-- Passive observation by default; active inventory is a separate, explicitly confirmed phase.
-- Child processes are started with executable + argument arrays, never through an arbitrary shell.
-- Original packet captures are preserved separately from derived analysis.
-- Run artifacts are written as text reports plus the original PCAPNG capture.
-- Every tool adapter has a declared execution policy and produces inspectable debug output.
+- Terminal-only, local-first application.
+- A successful run writes exactly two final artifacts: `report.txt` and `traffic_capture.pcapng`.
+- All command output, stderr, command arguments, durations, exit codes, diagnostics and tool inventory are embedded in the single report.
+- Nmap XML is parsed in memory. Metasploit resource files and monitor-mode intermediate captures live only in system temporary directories and are deleted.
+- No individual tool logs, JSON inventories, debug sidecars or scan output files are retained in the run directory.
+- Child processes are started using argument arrays rather than shell command strings.
 
 ## Modules
 
-- `netra.cli`: terminal interface, workflow orchestration, capture lifecycle, analysis, scanning and report generation.
-- `netra.core.toolbox`: Kali/Linux tool catalogue, binary/package inventory, local system diagnostics, execution telemetry, offline SearchSploit correlation and explicitly approved supplemental checks.
+- `netra.cli`: command-line arguments, visible session directory, terminal dashboard and final artifact cleanup.
+- `netra.core.fieldrun`: report writer, tool inventory, automatic dependency offer, interface/subnet detection, capture lifecycle, DPI, staged Nmap workflow and service checks.
+- `netra.core.toolbox`: extensible Kali/Linux tool catalogue and legacy standalone diagnostics utilities.
 - `netra.core.packet`: TShark field decoding and chunk-safe streaming parser.
-- `netra.core.database`: SQLite schema, forward migrations, batch packet ingestion, device/session/network/service/scan history.
-- `netra.core.discovery`: local network discovery helpers.
-- `netra.core.nmap`: safe parsing of Nmap XML output.
-- `netra.core.wifi`: Wi-Fi data parsing helpers.
-- `netra.core.targets`: strict literal IP/CIDR validation.
+- `netra.core.database`: SQLite schema and historical observations.
+- `netra.core.discovery`: network discovery helpers.
+- `netra.core.nmap`: XML parsing helpers.
+- `netra.core.targets`: target validation.
 - `netra.core.i18n`: Russian and English labels.
 
-## Tool catalogue and execution policy
+## Output contract
 
-The tool registry is a data catalogue, not a generic shell runner. There is no fixed maximum number of tool definitions. Each record documents binary name, category, purpose and one of three policies:
+Default location: `~/NETRA_Results/NETRA_<timestamp>/`.
 
-- `automatic`: local state snapshots and offline analysis.
-- `approved`: a relevant, bounded check which needs operator approval and the already-confirmed local scope.
-- `manual-only`: inventory-only. This includes exploit frameworks, credential attacks, packet injection/interception, fuzzing, high-rate scanning and brute-force utilities.
+Exactly:
+- `report.txt`
+- `traffic_capture.pcapng`
 
-No tool is invoked by constructing a shell command string. Adapters use argument arrays, per-command timeouts and separate stdout/stderr files.
+The report is an append-only stream. Most tools write directly to it. Nmap commands whose XML is needed for parsing write XML to stdout, which is captured in memory and embedded in the report. Temporary files are stored outside the result directory and removed.
 
-## Debug and evidence model
+## Startup and interaction
 
-Each run is stored under `~/NETRA_Results/NETRA_YYYYMMDD_HHMMSS/` by default. `--output-dir` and `NETRA_OUTPUT_DIR` allow an explicit alternative path. Directories are owner-only and existing runs are never overwritten.
+NETRA checks the Kali/Linux tool catalogue and Debian package inventory at startup. Missing recommended tools are grouped by package name; the user can approve one APT transaction to install all missing supported packages.
 
-The run includes:
-- `tool_inventory.txt/.json`: available/missing catalogue tools and version probes.
-- `installed_packages.txt`: dpkg package/version inventory.
-- `debug_environment.txt/.json` and `debug_*.txt`: OS, interface, route, neighbour, socket, wireless and resolver snapshots.
-- `tool_debug.jsonl`: structured command metadata, timestamps, duration, exit code and artifact paths.
-- `tool_execution_matrix.txt`: final per-tool execution disposition for the full catalogue.
-- `*.debug.txt` and `*.stderr.txt`: per-command details and stderr.
-- `terminal.log`: interactive terminal transcript.
-- original `traffic_capture.pcapng`, process logs and derived analysis/report files.
+The interface is chosen from the system's default route, with a fallback to a non-loopback interface holding a private IPv4 address. Subnets are derived from the selected interface's IPv4 address/prefix. Active scanning is skipped if no private/link-local CIDR within the current 4096-address limit can be identified.
 
-## Capture workflow
+The operator is asked only for consent to start capture, active network assessment, and commands likely to run for an extended period. No menu or subnet entry is required in the normal workflow.
 
-The operator selects either ordinary Network capture or Wi-Fi Monitor AUTO and specifies a duration in minutes. Analysis and active scanning do not run during the capture phase.
+## Capture
 
-Network mode captures on the selected managed interface. Wi-Fi Monitor AUTO uses `airmon-ng` to enable monitor mode and `airodump-ng` for passive channel hopping. If NETRA changed the interface mode, it attempts to stop monitor mode and restore the previous NetworkManager connection. Restoration is driver- and adapter-dependent and is recorded in the run archive.
+Default managed mode uses TShark to write the original PCAPNG. Optional `--monitor` mode:
+1. Records the NetworkManager state and saved connection.
+2. Asks before interrupting the Wi-Fi connection.
+3. Enables monitor mode and performs passive airodump-ng channel hopping in a system temporary directory.
+4. Copies the passive capture into the one final PCAPNG.
+5. Attempts to restore monitor/managed mode and the saved connection.
+6. Removes intermediate CSV, NetXML and CAP files with the temporary directory.
 
-A single radio hops between channels and therefore cannot capture every channel continuously. Encrypted wireless payloads remain encrypted.
+A single wireless radio cannot capture all channels simultaneously. Encrypted payloads remain encrypted without valid decryption material.
 
-## Analysis and assessment
+## DPI
 
-After capture, TShark derives protocol hierarchy, TCP/UDP conversations, IP endpoints, expert diagnostics, packet indexes and verbose packet dissection.
+TShark performs offline protocol hierarchy, TCP/UDP conversation, IP endpoint and expert-diagnostic analysis, plus packet-field indexing and verbose dissection for the first 3000 frames. Capinfos and tcpdump provide independent read-only PCAPNG inspection when installed.
 
-Nmap discovery and TCP service inventory are restricted to explicitly authorized private or link-local targets. Active stages require confirmation. Safe-category NSE checks and heuristic potential-entry-point reporting are used as defensive review aids. Optional Nikto checks and Metasploit are separately confirmed; Metasploit is limited to auxiliary version-identification scanners.
+## Staged active assessment
 
-The toolbox can repeat local host discovery with approved fping/arp-scan adapters, query RPC/NFS/SMB metadata only when Nmap has already found those services, and independently inspect the saved PCAPNG with capinfos/tcpdump. These adapters remain inside the confirmed private/link-local scope.
+Active assessment is restricted to automatically detected or explicitly supplied private/link-local IPv4 scopes of no more than 4096 addresses.
 
-The toolbox may correlate discovered product/version strings against a local SearchSploit database. This is reference lookup only. TLS and web fingerprinting require separate approval. Local Lynis/rootkit indicator checks also require confirmation. Returned vulnerability references are not proof of exploitability and are never executed by NETRA.
+1. **Host discovery:** Nmap `-sn` with ICMP, TCP, UDP and ARP discovery probes. No port inventory occurs in this phase. The result is cross-checked with arp-scan and fping when installed.
+2. **Fast TCP service inventory:** Nmap `-F -sV --version-light` checks the 100 most common TCP ports with bounded retries and rate.
+3. **Metasploit version identification:** if installed and approved, only selected HTTP/SSH/SMB auxiliary scanner modules run immediately after the fast scan. This is deliberately before long scans.
+4. **Safe service checks:** Nmap NSE `safe` category and service-specific RPC/NFS/SMB metadata, TLS posture, HTTP technology and WAF fingerprints.
+5. **Local reference correlation:** SearchSploit queries the local reference database using detected product/version strings. No exploit is executed.
+6. **Optional long scans:** after quick service checks and Metasploit, the operator can approve full TCP ports 1–65535 and/or UDP top 50.
+7. **Optional host/web audits:** Nikto and local Lynis/rootkit-indicator checks require approval because they can take a long time.
 
-## Known limitations
+## Safety
 
-- Active network scope is currently limited to private/link-local IP/CIDR ranges of at most 4096 addresses.
-- Monitor-mode switching and connection restoration depend on adapter, driver and NetworkManager state.
-- One wireless radio cannot listen to all channels simultaneously.
-- Encrypted traffic cannot be decrypted without valid keys/material.
-- Tool inventory breadth does not imply every tool is safe or suitable for automatic execution.
-- Potential-entry-point findings and version-based references are leads for review, not confirmed vulnerabilities.
-- Visibility is limited to traffic observable by the selected interface.
+- No exploit modules, payloads, credential attacks, brute force, deauthentication, packet injection or DoS tests.
+- Manual-only tools remain in the catalogue, never auto-launched.
+- Service version matches and open ports are leads for review, not confirmed vulnerabilities.
+- The active target scope is derived from the selected local interface and is never expanded to public Internet networks.
