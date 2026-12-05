@@ -964,8 +964,8 @@ class MainWindow(QMainWindow):
         self.wifi_buffer = ""
         args = ["-t", "--escape", "yes", "-f",
                 "IN-USE,SSID,BSSID,CHAN,FREQ,SIGNAL,SECURITY",
-                "dev", "wifi", "list", "--rescan", "no"]
-        self._log("[WIFI] Reading NetworkManager cache only · active rescan disabled", "info")
+                "dev", "wifi", "list", "--rescan", "yes"]
+        self._log("[WIFI] Requesting a normal NetworkManager scan of nearby access points", "info")
         self._run_command("nmcli", args, "wifi")
 
     def _load_services(self):
@@ -1117,6 +1117,31 @@ class MainWindow(QMainWindow):
             records=sum(counts.values()), captures=deleted_captures, exports=deleted_exports
         ), "warning")
 
+    def _discover_selected_subnet(self):
+        interface = self.interface_combo.currentText().strip()
+        if not interface:
+            QMessageBox.warning(self, "NETRA", self.t("no_interface"))
+            return
+        try:
+            networks = detect_interface_networks(interface)
+        except (RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "NETRA", str(exc))
+            return
+        if not networks:
+            QMessageBox.information(self, "NETRA", self.t("no_local_subnet"))
+            return
+        if len(networks) == 1:
+            target = networks[0]
+        else:
+            from PySide6.QtWidgets import QInputDialog
+            target, accepted = QInputDialog.getItem(
+                self, "NETRA", self.t("select_subnet"), networks, 0, False
+            )
+            if not accepted:
+                return
+        self.target_input.setText(target)
+        self._active_scan(target, service=False)
+
     def _scan_selected_device(self):
         row = self.devices_table.currentRow()
         if row < 0:
@@ -1144,7 +1169,9 @@ class MainWindow(QMainWindow):
         if service:
             args.extend(["-sV", "--top-ports", "100"])
         else:
-            args.append("-sn")
+            # Host discovery only, with several standard probes to handle networks
+            # that suppress ICMP echo. This is not a port scan.
+            args.extend(["-sn", "-PE", "-PS22,80,443,445", "-PA80,443", "-PU53,161"])
         args.append(target)
         self.scan_progress.setValue(0)
         self.scan_progress.setVisible(True)
