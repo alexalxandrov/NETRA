@@ -199,7 +199,7 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
             monitor_if = created[0]
         else:
             match = re.search(
-                r"monitor mode vif enabled for \\[[^\\]]+\\](\\S+)",
+                r"monitor mode vif enabled for \[[^\]]+\](\S+)",
                 started.stdout + started.stderr,
             )
             monitor_if = match.group(1) if match else ""
@@ -250,11 +250,11 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
                     capture_output=True, text=True, check=False,
                 ).returncode)
             (out / "wireless_restore_status.txt").write_text(
-                f"startup_failed=true\\nrollback_interface={rollback_if}\\n"
-                f"airmon_rollback_exit={stopped.returncode}\\n"
-                f"NetworkManager_was_active={nm_active}\\n"
-                f"saved_connection={connection or 'none'}\\n"
-                f"restore_command_exit_codes={restore_results}\\n",
+                f"startup_failed=true\nrollback_interface={rollback_if}\n"
+                f"airmon_rollback_exit={stopped.returncode}\n"
+                f"NetworkManager_was_active={nm_active}\n"
+                f"saved_connection={connection or 'none'}\n"
+                f"restore_command_exit_codes={restore_results}\n",
                 encoding="utf-8",
             )
             return start_rc or 1
@@ -280,7 +280,7 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
             elapsed = int(time.monotonic() - start)
             remaining = max(0, seconds - elapsed)
             filled = min(30, int(30 * elapsed / max(1, seconds)))
-            print(f"\\r{CYAN}[{'█' * filled}{'░' * (30-filled)}] {remaining:>4}s{RESET}", end="", flush=True)
+            print(f"\r{CYAN}[{'█' * filled}{'░' * (30-filled)}] {remaining:>4}s{RESET}", end="", flush=True)
             if remaining == 0:
                 break
             time.sleep(1)
@@ -298,10 +298,10 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
                 process.kill()
                 process.wait()
     except (OSError, subprocess.SubprocessError) as exc:
-        log.write(f"\\nNETRA error: {exc}\\n")
+        log.write(f"\nNETRA error: {exc}\n")
         rc = 1
     finally:
-        log.write(f"\\n[exit={rc}]\\n")
+        log.write(f"\n[exit={rc}]\n")
         log.close()
         record_tool_event(
             out, "airodump_capture", command, airodump_started_at,
@@ -317,7 +317,7 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
                 stop_command, capture_output=True, text=True, timeout=60, check=False,
             )
             (out / "airmon_stop.txt").write_text(
-                "$ " + shlex.join(stop_command) + "\\n" + stopped.stdout + stopped.stderr,
+                "$ " + shlex.join(stop_command) + "\n" + stopped.stdout + stopped.stderr,
                 encoding="utf-8",
             )
             record_tool_event(
@@ -345,10 +345,10 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
                     capture_output=True, text=True, check=False,
                 ).returncode)
             (out / "wireless_restore_status.txt").write_text(
-                f"startup_failed=false\\nairmon_stop_exit={stopped.returncode}\\n"
-                f"NetworkManager_was_active={nm_active}\\n"
-                f"saved_connection={connection or 'none'}\\n"
-                f"restore_command_exit_codes={restore_results}\\n",
+                f"startup_failed=false\nairmon_stop_exit={stopped.returncode}\n"
+                f"NetworkManager_was_active={nm_active}\n"
+                f"saved_connection={connection or 'none'}\n"
+                f"restore_command_exit_codes={restore_results}\n",
                 encoding="utf-8",
             )
 
