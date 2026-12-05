@@ -19,7 +19,7 @@ from typing import TextIO
 from .core.toolbox import collect_tool_inventory, run_logged_command, run_supplemental_checks, run_system_diagnostics
 
 APP = "NETRA"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 RESET = "\033[0m"
 BOLD = "\033[1m"
 DIM = "\033[2m"
