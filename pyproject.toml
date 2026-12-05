@@ -18,4 +18,3 @@ netra = "netra.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["netra*"]
-exclude = ["netra.ui*"]
