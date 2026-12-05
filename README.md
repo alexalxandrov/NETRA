@@ -36,10 +36,10 @@
 git clone https://github.com/alexalxandrov/NETRA.git
 cd NETRA
 bash scripts/install-kali.sh
-python3 -m netra
+netra
 ```
 
-NETRA stores its database and logs under `$XDG_DATA_HOME/netra/` (default `~/.local/share/netra/`), original PCAPNG captures under `captures/`, and managed exports under `exports/`. Run `python3 -m netra` from the repository root with the system PySide6 packages; this workflow does not require a virtual environment.
+NETRA stores its database and logs under `$XDG_DATA_HOME/netra/` (default `~/.local/share/netra/`), original PCAPNG captures under `captures/`, and managed exports under `exports/`. The installer creates `~/.local/bin/netra` and a desktop-menu entry, using Kali's system Python and APT-managed PySide6. No virtual environment or pip installation is required.
 
 For live packet capture, configure the distribution-managed `dumpcap` permissions according to your local security policy. Do not grant broad capabilities to Python or run the entire GUI as root unless your environment specifically requires it.
 
