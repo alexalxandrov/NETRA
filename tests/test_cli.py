@@ -2,7 +2,7 @@ import json
 import pytest
 
 from netra.cli import create_run_dir
-from netra.core.fieldrun import Report, detect_scopes, parse_nmap_xml, potential_entry_points, validate_scope
+from netra.core.fieldrun import (Report, detect_interface, detect_scopes, discover_hosts, parse_nmap_xml, potential_entry_points, quick_port_scan, validate_scope)
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -101,3 +101,57 @@ def test_detect_scopes_auto_reads_subnet_from_selected_default_route_interface(t
     report.close()
 
     assert scopes == ["192.168.50.0/24"]
+
+def test_interface_auto_selects_default_route_device(tmp_path, monkeypatch):
+    import netra.core.fieldrun as fieldrun
+
+    report = Report(tmp_path / "report.txt")
+    monkeypatch.setattr(
+        fieldrun, "_probe",
+        lambda command, timeout=10: (0, '[{"dev":"wlan0","metric":100}]')
+    )
+    monkeypatch.setattr(
+        report, "capture_command",
+        lambda label, command, timeout=300: (0, "1. wlan0 (Linux cooked)", ""),
+    )
+
+    assert detect_interface(report) == "wlan0"
+    report.close()
+
+
+def test_discovery_uses_nmap_sn_before_any_port_inventory(tmp_path, monkeypatch):
+    import netra.core.fieldrun as fieldrun
+
+    report = Report(tmp_path / "report.txt")
+    xml = """<?xml version="1.0"?>
+<nmaprun><host><status state="up"/><address addr="192.168.1.21" addrtype="ipv4"/></host></nmaprun>"""
+
+    def fake_capture(label, command, timeout=300):
+        assert command[command.index("-sn")] == "-sn"
+        assert "-p" not in command
+        return 0, xml, ""
+
+    monkeypatch.setattr(report, "capture_command", fake_capture)
+    monkeypatch.setattr(fieldrun.shutil, "which", lambda name: None)
+    assert discover_hosts(report, ["192.168.1.0/24"], "wlan0") == ["192.168.1.21"]
+    report.close()
+
+
+def test_fast_port_scan_uses_nmap_fast_profile_and_service_detection(tmp_path):
+    report = Report(tmp_path / "report.txt")
+    xml = """<?xml version="1.0"?>
+<nmaprun><host><address addr="192.168.1.21" addrtype="ipv4"/>
+<ports><port protocol="tcp" portid="22"><state state="open"/>
+<service name="ssh" product="OpenSSH" version="9.2"/></port></ports></host></nmaprun>"""
+
+    def fake_capture(label, command, timeout=300):
+        assert "-F" in command
+        assert "-sV" in command
+        assert "--top-ports" not in command
+        return 0, xml, ""
+
+    report.capture_command = fake_capture
+    records = quick_port_scan(report, ["192.168.1.21"])
+    report.close()
+    assert records[0]["services"][0]["product"] == "OpenSSH"
+
