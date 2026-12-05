@@ -4,17 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netra"
-version = "0.1.0"
-description = "Local-first network observatory for Linux"
+version = "0.2.0"
+description = "Terminal-first local network observatory and assessment archive"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["PySide6>=6.6"]
+dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
 [project.scripts]
-netra = "netra.__main__:main"
+netra = "netra.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["netra*"]
+exclude = ["netra.ui*"]

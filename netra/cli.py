@@ -1,0 +1,536 @@
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import ipaddress
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import TextIO
+
+APP = "NETRA"
+VERSION = "0.2.0"
+RESET = "\033[0m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
+CYAN = "\033[96m"
+BLUE = "\033[94m"
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+RED = "\033[91m"
+MAGENTA = "\033[95m"
+
+
+class Tee:
+    def __init__(self, *streams: TextIO):
+        self.streams = streams
+
+    def write(self, value: str):
+        for stream in self.streams:
+            stream.write(value)
+            stream.flush()
+        return len(value)
+
+    def flush(self):
+        for stream in self.streams:
+            stream.flush()
+
+
+def banner():
+    print(f"""{CYAN}{BOLD}
+ _   _ _____ _____ ____      _
+| \\ | | ____|_   _|  _ \\    / \\
+|  \\| |  _|   | | | |_) |  / _ \\
+| |\\  | |___  | | |  _ <  / ___ \\
+|_| \\_|_____| |_| |_| \\_\\/_/   \\_\\
+{RESET}{DIM}NETWORK ENVIRONMENT TRACKING & RECONNAISSANCE ARCHIVE{RESET}
+{BLUE}Terminal Operations Suite  ·  v{VERSION}{RESET}
+""")
+
+
+def section(title: str):
+    print(f"\n{CYAN}{BOLD}━━━ {title} {'━' * max(2, 54 - len(title))}{RESET}")
+
+
+def ask(prompt: str, default: str | None = None) -> str:
+    suffix = f" [{default}]" if default is not None else ""
+    value = input(f"{BOLD}{prompt}{RESET}{suffix}: ").strip()
+    return value if value else (default or "")
+
+
+def yes_no(prompt: str, default: bool = False) -> bool:
+    marker = "Y/n" if default else "y/N"
+    value = input(f"{prompt} [{marker}]: ").strip().lower()
+    return value in {"y", "yes", "д", "да"} if value else default
+
+
+def choose(prompt: str, options: list[str], default: int = 1) -> str:
+    print(f"\n{BOLD}{prompt}{RESET}")
+    for i, option in enumerate(options, 1):
+        marker = f"{GREEN}›{RESET}" if i == default else " "
+        print(f"  {marker} {i}. {option}")
+    while True:
+        raw = ask("Выбор", str(default))
+        if raw.isdigit() and 1 <= int(raw) <= len(options):
+            return options[int(raw) - 1]
+        print(f"{RED}Введите номер от 1 до {len(options)}.{RESET}")
+
+
+def run_to_file(command: list[str], output: Path, timeout: int | None = None) -> int:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w", encoding="utf-8", errors="replace") as stream:
+        stream.write("$ " + shlex.join(command) + "\n\n")
+        stream.flush()
+        try:
+            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
+                                    text=True, timeout=timeout, check=False)
+            stream.write(f"\n\n[NETRA exit code: {result.returncode}]\n")
+            return result.returncode
+        except subprocess.TimeoutExpired:
+            stream.write("\n[NETRA: command timed out]\n")
+            return 124
+        except OSError as exc:
+            stream.write(f"\n[NETRA: execution failed: {exc}]\n")
+            return 127
+
+
+def command_exists(name: str) -> bool:
+    return shutil.which(name) is not None
+
+
+def tshark_interfaces() -> list[str]:
+    result = subprocess.run(["tshark", "-D"], capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "tshark -D failed")
+    interfaces = []
+    for line in result.stdout.splitlines():
+        match = re.match(r"^\s*\d+[.)]\s+(\S+)", line)
+        if match:
+            interfaces.append(match.group(1))
+    return interfaces
+
+
+def monitor_interfaces() -> set[str]:
+    if not command_exists("iw"):
+        return set()
+    result = subprocess.run(["iw", "dev"], capture_output=True, text=True, timeout=10)
+    current = None
+    found = set()
+    for line in result.stdout.splitlines():
+        name = re.match(r"\s*Interface\s+(\S+)", line)
+        if name:
+            current = name.group(1)
+        if current and re.match(r"\s*type\s+monitor\b", line):
+            found.add(current)
+    return found
+
+
+def private_target(raw: str) -> str:
+    raw = raw.strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        raise ValueError("Пустой или некорректный диапазон.")
+    try:
+        network = ipaddress.ip_network(raw, strict=False)
+    except ValueError as exc:
+        raise ValueError("Допустим только IP/CIDR, без доменов и имён хостов.") from exc
+    if not (network.is_private or network.is_link_local):
+        raise ValueError("В этой версии разрешены только частные или link-local сети.")
+    if network.num_addresses > 4096:
+        raise ValueError("Диапазон больше 4096 адресов. Укажи более узкую подсеть.")
+    return str(network)
+
+
+def create_run_dir() -> Path:
+    base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "netra" / "runs"
+    base.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
+    path = base / f"NETRA_{stamp}"
+    path.mkdir(mode=0o700)
+    return path
+
+
+def capture(interface: str, seconds: int, pcap: Path, mode: str) -> int:
+    command = ["tshark", "-i", interface, "-a", f"duration:{seconds}", "-w", str(pcap)]
+    capture_log = pcap.with_name("capture_process.txt")
+    section("PHASE 1 / TRAFFIC ACQUISITION")
+    print(f"Interface : {GREEN}{interface}{RESET}")
+    print(f"Mode      : {GREEN}{mode}{RESET}")
+    print(f"Duration  : {GREEN}{seconds // 60} min {seconds % 60} sec{RESET}")
+    print(f"Raw file  : {pcap}")
+    print(f"\n{YELLOW}Во время захвата NETRA НЕ запускает DPI, Nmap или другие анализаторы.{RESET}")
+    print("Сначала фиксируется трафик. Разбор начнётся только после остановки TShark.")
+    print(f"\n{DIM}$ {shlex.join(command)}{RESET}")
+    with capture_log.open("w", encoding="utf-8") as log:
+        log.write("$ " + shlex.join(command) + "\n")
+        log.flush()
+        try:
+            process = subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                                       stderr=log, start_new_session=True)
+        except OSError as exc:
+            print(f"{RED}Не удалось запустить TShark: {exc}{RESET}")
+            return 127
+        started = time.monotonic()
+        interrupted = False
+        try:
+            while process.poll() is None:
+                elapsed = int(time.monotonic() - started)
+                remaining = max(0, seconds - elapsed)
+                filled = min(30, int(30 * elapsed / max(1, seconds)))
+                bar = "█" * filled + "░" * (30 - filled)
+                print(f"\r{CYAN}[{bar}] {remaining:>4}s remaining{RESET}", end="", flush=True)
+                if remaining <= 0:
+                    break
+                time.sleep(1)
+        except KeyboardInterrupt:
+            interrupted = True
+            print(f"\n{YELLOW}Получен Ctrl+C — корректно завершаю захват.{RESET}")
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+        try:
+            process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        print()
+        log.write(f"\n[exit={process.returncode}; interrupted={interrupted}]\n")
+    if pcap.exists():
+        print(f"{GREEN}PCAPNG сохранён: {pcap.stat().st_size:,} bytes{RESET}")
+    else:
+        print(f"{RED}Файл захвата не создан.{RESET}")
+        return process.returncode or 1
+    return 0 if process.returncode in (0, 2, 130) else process.returncode
+
+
+def analyze_capture(pcap: Path, out: Path) -> dict:
+    section("PHASE 2 / OFFLINE DPI & TRAFFIC ANALYSIS")
+    print("Читаю только завершённый PCAPNG. Сетевые пробы на этом этапе не выполняются.")
+    reports = {}
+    jobs = [
+        ("protocol_hierarchy.txt", ["-q", "-z", "io,phs"]),
+        ("tcp_conversations.txt", ["-q", "-z", "conv,tcp"]),
+        ("udp_conversations.txt", ["-q", "-z", "conv,udp"]),
+        ("ip_endpoints.txt", ["-q", "-z", "endpoints,ip"]),
+        ("expert_diagnostics.txt", ["-q", "-z", "expert"]),
+    ]
+    for filename, extra in jobs:
+        path = out / filename
+        rc = run_to_file(["tshark", "-r", str(pcap), *extra], path, timeout=1800)
+        reports[filename] = rc
+        status = GREEN + "OK" + RESET if rc == 0 else YELLOW + f"exit {rc}" + RESET
+        print(f"  {filename:<32} {status}")
+    detail_path = out / "packet_dissection.txt"
+    rc = run_to_file(["tshark", "-r", str(pcap), "-V"], detail_path, timeout=3600)
+    reports["packet_dissection.txt"] = rc
+    print(f"  {'packet_dissection.txt':<32} " +
+          (GREEN + "OK" + RESET if rc == 0 else YELLOW + f"exit {rc}" + RESET))
+    fields = [
+        "frame.number", "frame.time_epoch", "eth.src", "eth.dst", "ip.src", "ip.dst",
+        "ipv6.src", "ipv6.dst", "frame.protocols", "frame.len", "_ws.col.info",
+        "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport",
+        "dns.qry.name", "http.host", "http.request.uri", "tls.handshake.extensions_server_name",
+    ]
+    packet_path = out / "packets_index.txt"
+    cmd = ["tshark", "-r", str(pcap), "-T", "fields", "-E", "header=y",
+           "-E", "separator=\\t", "-E", "quote=d", "-E", "occurrence=a"]
+    for field in fields:
+        cmd.extend(["-e", field])
+    rc = run_to_file(cmd, packet_path, timeout=1800)
+    reports["packets_index.txt"] = rc
+    print(f"  {'packets_index.txt':<32} " +
+          (GREEN + "OK" + RESET if rc == 0 else YELLOW + f"exit {rc}" + RESET))
+    return reports
+
+
+def discover_hosts(target: str, out: Path) -> list[str]:
+    section("PHASE 3 / AUTHORIZED HOST DISCOVERY")
+    print(f"Scope: {YELLOW}{target}{RESET}")
+    if not yes_no("Подтверждаешь, что владеешь этой сетью или имеешь разрешение на её проверку?", False):
+        print("Сетевое сканирование пропущено.")
+        return []
+    normal = out / "nmap_discovery.txt"
+    grepable = out / "nmap_discovery.gnmap"
+    command = ["nmap", "-n", "-sn", "-PE", "-PS22,80,443,445", "-PA80,443",
+               "-PU53,161", "-oN", str(normal), "-oG", str(grepable), target]
+    rc = run_to_file(command, out / "nmap_discovery_console.txt", timeout=1800)
+    (out / "nmap_discovery_status.txt").write_text(f"exit_code={rc}\ntarget={target}\n", encoding="utf-8")
+    hosts = []
+    if grepable.exists():
+        for line in grepable.read_text(encoding="utf-8", errors="replace").splitlines():
+            match = re.match(r"Host:\s+(\S+)\s+\(", line)
+            if match:
+                try:
+                    ip = str(ipaddress.ip_address(match.group(1)))
+                except ValueError:
+                    continue
+                if ip not in hosts:
+                    hosts.append(ip)
+    print(f"Обнаружено активных узлов: {GREEN}{len(hosts)}{RESET}")
+    (out / "hosts_up.txt").write_text("\n".join(hosts) + ("\n" if hosts else ""), encoding="utf-8")
+    return hosts[:256]
+
+
+def comprehensive_nmap(hosts: list[str], out: Path) -> Path | None:
+    if not hosts:
+        return None
+    section("PHASE 4 / COMPREHENSIVE SERVICE & PORT INVENTORY")
+    print(f"Узлов для проверки: {len(hosts)} (лимит одного запуска: 256)")
+    print("Проверка TCP-портов 1–65535, определение служб/версий и ограниченная оценка ОС.")
+    print("NSE-скрипты, brute force и эксплуатация уязвимостей не запускаются.")
+    if not yes_no("Запустить полный TCP port scan всех найденных узлов?", False):
+        return None
+    normal = out / "nmap_comprehensive.txt"
+    xml = out / "nmap_comprehensive.xml"
+    command = ["nmap", "-n", "-sV", "--version-light", "-O", "--osscan-limit",
+               "-p-", "-T3", "--reason", "-oN", str(normal), "-oX", str(xml), *hosts]
+    rc = run_to_file(command, out / "nmap_comprehensive_console.txt", timeout=21600)
+    (out / "nmap_comprehensive_status.txt").write_text(
+        f"exit_code={rc}\nhosts={len(hosts)}\nports=tcp/1-65535\n", encoding="utf-8")
+    return xml if xml.exists() else None
+
+
+def parse_nmap_xml(path: Path) -> list[dict]:
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return []
+    records = []
+    for host in root.findall("host"):
+        address = next((x.get("addr", "") for x in host.findall("address")
+                        if x.get("addrtype") in {"ipv4", "ipv6"}), "")
+        if not address:
+            continue
+        services = []
+        for port in host.findall("./ports/port"):
+            state = port.find("state")
+            service = port.find("service")
+            services.append({
+                "port": int(port.get("portid", "0")),
+                "protocol": port.get("protocol", "tcp"),
+                "state": state.get("state", "") if state is not None else "",
+                "name": service.get("name", "") if service is not None else "",
+                "product": service.get("product", "") if service is not None else "",
+            })
+        records.append({"address": address, "services": services})
+    return records
+
+
+def nikto_checks(records: list[dict], out: Path):
+    candidates = []
+    for host in records:
+        for service in host["services"]:
+            name = service["name"].lower()
+            port = service["port"]
+            if service["state"] == "open" and (name in {"http", "https", "http-proxy"} or port in {80, 443, 8000, 8080, 8443, 8888}):
+                candidates.append((host["address"], port, name))
+    section("PHASE 5 / NIKTO WEB SERVICE CHECKS")
+    if not command_exists("nikto"):
+        print(f"{YELLOW}Nikto не установлен — этап пропущен. Установить: sudo apt install nikto{RESET}")
+        (out / "nikto_status.txt").write_text("not_installed\n", encoding="utf-8")
+        return
+    if not candidates:
+        print("Открытых HTTP(S)-служб по результатам Nmap не найдено.")
+        (out / "nikto_status.txt").write_text("no_http_services\n", encoding="utf-8")
+        return
+    print(f"HTTP(S) endpoints: {len(candidates)}")
+    if not yes_no("Запустить Nikto на найденных веб-службах? Проверка создаёт HTTP-запросы.", False):
+        (out / "nikto_status.txt").write_text("skipped_by_user\n", encoding="utf-8")
+        return
+    status = []
+    for index, (host, port, name) in enumerate(candidates, 1):
+        filename = f"nikto_{host.replace(':', '_')}_{port}.txt"
+        path = out / filename
+        scheme = "https" if port in {443, 8443} or name == "https" else "http"
+        print(f"  [{index}/{len(candidates)}] {scheme}://{host}:{port}")
+        rc = run_to_file(["nikto", "-host", f"{scheme}://{host}:{port}",
+                          "-output", str(path), "-Format", "txt", "-nointeractive"],
+                         out / f"{filename}.console.txt", timeout=900)
+        status.append(f"{host}:{port} exit={rc}")
+    (out / "nikto_status.txt").write_text("\n".join(status) + "\n", encoding="utf-8")
+
+
+def metasploit_checks(records: list[dict], out: Path):
+    section("PHASE 6 / METASPLOIT AUXILIARY VERSION CHECKS")
+    if not command_exists("msfconsole"):
+        print(f"{YELLOW}Metasploit Framework не установлен — этап пропущен.{RESET}")
+        (out / "metasploit_status.txt").write_text("not_installed\n", encoding="utf-8")
+        return
+    modules = {
+        "http": "auxiliary/scanner/http/http_version",
+        "https": "auxiliary/scanner/http/http_version",
+        "ssh": "auxiliary/scanner/ssh/ssh_version",
+        "smb": "auxiliary/scanner/smb/smb_version",
+    }
+    tasks = []
+    for host in records:
+        for service in host["services"]:
+            module = modules.get(service["name"].lower())
+            if module and service["state"] == "open":
+                tasks.append((module, host["address"], service["port"]))
+    if not tasks:
+        (out / "metasploit_status.txt").write_text("no_supported_services\n", encoding="utf-8")
+        print("Подходящих HTTP/SSH/SMB служб не найдено.")
+        return
+    print(f"Подготовлено безопасных auxiliary version checks: {len(tasks)}")
+    print("Только идентификация версий. Никаких exploit/payload, паролей или brute force.")
+    if not yes_no("Запустить эти Metasploit auxiliary scanner modules?", False):
+        (out / "metasploit_status.txt").write_text("skipped_by_user\n", encoding="utf-8")
+        return
+    lines = ["spool " + str(out / "metasploit_auxiliary_console.txt")]
+    for module, host, port in tasks:
+        lines.extend([f"use {module}", f"set RHOSTS {host}", f"set RPORT {port}",
+                      "set THREADS 4", "run", "back"])
+    lines.extend(["spool off", "exit"])
+    resource = out / "metasploit_auxiliary.rc"
+    resource.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    rc = run_to_file(["msfconsole", "-q", "-r", str(resource)],
+                     out / "metasploit_launcher.txt", timeout=3600)
+    (out / "metasploit_status.txt").write_text(f"exit_code={rc}\nmodules={len(tasks)}\n", encoding="utf-8")
+
+
+def write_summary(out: Path, pcap: Path, target: str, hosts: list[str], reports: dict):
+    section("FINAL / REPORT")
+    lines = [
+        "NETRA — NETWORK ASSESSMENT SUMMARY",
+        "=" * 72,
+        f"Generated: {dt.datetime.now(dt.timezone.utc).isoformat()}",
+        f"Capture: {pcap.name}",
+        f"Capture size: {pcap.stat().st_size if pcap.exists() else 0} bytes",
+        f"Authorized scope: {target or 'not scanned'}",
+        f"Hosts discovered: {len(hosts)}",
+        "",
+        "CAPTURE & DPI OUTPUTS",
+    ]
+    for name, rc in reports.items():
+        lines.append(f"- {name}: {'OK' if rc == 0 else f'FAILED/INCOMPLETE (exit {rc})'}")
+    lines.extend(["", "DISCOVERED HOSTS", *([f"- {x}" for x in hosts] or ["- none / discovery skipped"]),
+                  "", "SCAN ARTIFACTS", "- nmap_discovery.txt / .gnmap",
+                  "- nmap_comprehensive.txt / .xml (if approved)",
+                  "- nikto_*.txt (if approved and installed)",
+                  "- metasploit_auxiliary_console.txt (if approved and installed)",
+                  "", "INTERPRETATION NOTES",
+                  "- Capture visibility is limited to the selected interface and its link-layer mode.",
+                  "- A missing host does not prove that the host is absent; filtering and sleeping hosts affect discovery.",
+                  "- Service/version fingerprints are heuristic and may be incomplete or misleading.",
+                  "- This report is evidence of tool output, not a certification or proof of compromise.",
+                  "", "FILES", *[f"- {p.name}" for p in sorted(out.iterdir()) if p.is_file() and p.name != "summary.txt"]])
+    (out / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"{GREEN}{BOLD}Сводка: {out / 'summary.txt'}{RESET}")
+    print(f"{GREEN}{BOLD}Все материалы: {out}{RESET}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="netra", description="NETRA terminal network observatory")
+    parser.add_argument("--version", action="version", version=VERSION)
+    args = parser.parse_args(argv)
+    if not sys.stdin.isatty():
+        parser.error("NETRA interactive workflow requires a terminal (TTY).")
+    banner()
+    section("PRE-FLIGHT")
+    required = ["tshark"]
+    missing = [x for x in required if not command_exists(x)]
+    if missing:
+        print(f"{RED}Не найдены обязательные инструменты: {', '.join(missing)}{RESET}")
+        return 2
+    for tool in ("nmap", "nikto", "msfconsole", "iw"):
+        state = GREEN + "available" + RESET if command_exists(tool) else DIM + "not installed" + RESET
+        print(f"  {tool:<12} {state}")
+    try:
+        interfaces = tshark_interfaces()
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        print(f"{RED}Не удалось получить интерфейсы TShark: {exc}{RESET}")
+        return 2
+    if not interfaces:
+        print(f"{RED}TShark не обнаружил интерфейсов.{RESET}")
+        return 2
+
+    section("CAPTURE CONFIGURATION")
+    mode = choose("Режим захвата", ["Network — обычный сетевой интерфейс",
+                                    "Monitor — уже включённый Wi-Fi monitor interface"], 1)
+    monitor = mode.startswith("Monitor")
+    allowed = monitor_interfaces() if monitor else set()
+    candidates = [x for x in interfaces if x != "any" and (not monitor or x in allowed)]
+    if not candidates:
+        if monitor:
+            print(f"{YELLOW}Не найден интерфейс в режиме monitor. Сначала включи monitor mode средствами iw/airmon-ng и повтори запуск.{RESET}")
+        else:
+            print(f"{RED}Нет подходящих интерфейсов.{RESET}")
+        return 2
+    interface = choose("Выбери интерфейс", candidates, 1)
+    print(f"{DIM}Network mode не переключает режим адаптера. Monitor mode использует только интерфейс, уже работающий в monitor.{RESET}")
+    while True:
+        raw = ask("Длительность захвата в минутах", "5")
+        try:
+            minutes = int(raw)
+            if 1 <= minutes <= 1440:
+                break
+        except ValueError:
+            pass
+        print("Допустимо от 1 до 1440 минут.")
+    seconds = minutes * 60
+    out = create_run_dir()
+    log = (out / "terminal.log").open("w", encoding="utf-8", buffering=1)
+    sys.stdout = Tee(sys.__stdout__, log)
+    sys.stderr = Tee(sys.__stderr__, log)
+    pcap = out / "traffic_capture.pcapng"
+    metadata = [
+        f"NETRA {VERSION}", f"started={dt.datetime.now().astimezone().isoformat()}",
+        f"interface={interface}", f"mode={'monitor' if monitor else 'network'}",
+        f"duration_seconds={seconds}",
+    ]
+    (out / "run_metadata.txt").write_text("\n".join(metadata) + "\n", encoding="utf-8")
+    print(f"\n{GREEN}Каталог сеанса создан: {out}{RESET}")
+    capture_rc = capture(interface, seconds, pcap, "monitor" if monitor else "network")
+    if capture_rc not in (0, 2, 130):
+        print(f"{YELLOW}TShark завершился с кодом {capture_rc}; проверяю, остался ли пригодный PCAPNG.{RESET}")
+    if not pcap.exists() or pcap.stat().st_size < 64:
+        print(f"{RED}Захват не содержит пригодного PCAPNG. Анализ остановлен.{RESET}")
+        log.close()
+        return 3
+    if not yes_no("Захват завершён. Перейти к офлайн-анализу PCAPNG?", True):
+        print("Анализ отложен. PCAPNG и логи сохранены.")
+        log.close()
+        return 0
+    reports = analyze_capture(pcap, out)
+
+    target = ""
+    hosts: list[str] = []
+    if command_exists("nmap") and yes_no("После анализа выполнить разведку всех хостов в локальной сети?", True):
+        while True:
+            raw = ask("Локальная подсеть / IP (пример 192.168.1.0/24)")
+            try:
+                target = private_target(raw)
+                break
+            except ValueError as exc:
+                print(f"{RED}{exc}{RESET}")
+        hosts = discover_hosts(target, out)
+        xml = comprehensive_nmap(hosts, out)
+        records = parse_nmap_xml(xml) if xml else []
+        if records:
+            nikto_checks(records, out)
+            metasploit_checks(records, out)
+        else:
+            print(f"{YELLOW}Нет XML с результатами полного Nmap scan — Nikto/Metasploit этапы пропущены.{RESET}")
+    else:
+        records = []
+    write_summary(out, pcap, target, hosts, reports)
+    sys.stdout = sys.__stdout__
+    sys.stderr = sys.__stderr__
+    log.close()
+    print(f"\n{MAGENTA}Сеанс NETRA завершён. Исходный PCAPNG не изменялся.{RESET}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
