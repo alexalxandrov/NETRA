@@ -1,0 +1,990 @@
+"""Single-report / single-PCAPNG NETRA field workflow."""
+from __future__ import annotations
+
+import datetime as dt
+import ipaddress
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import TextIO
+
+from .toolbox import TOOL_CATALOG
+
+VERSION = "0.5.0"
+MAX_SCOPE_ADDRESSES = 4096
+PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
+    "tshark": ("tshark",), "wireshark-common": ("dumpcap", "capinfos"),
+    "tcpdump": ("tcpdump",), "nmap": ("nmap",), "iproute2": ("ip", "ss"),
+    "iputils-ping": ("ping",), "aircrack-ng": ("airmon-ng", "airodump-ng"),
+    "iw": ("iw",), "rfkill": ("rfkill",), "network-manager": ("nmcli",),
+    "arp-scan": ("arp-scan",), "netdiscover": ("netdiscover",), "fping": ("fping",),
+    "traceroute": ("traceroute",), "mtr-tiny": ("mtr",), "dnsutils": ("dig", "host", "nslookup"),
+    "whois": ("whois",), "ethtool": ("ethtool",), "lsof": ("lsof",),
+    "curl": ("curl",), "openssl": ("openssl",), "sslscan": ("sslscan",),
+    "testssl.sh": ("testssl.sh",), "whatweb": ("whatweb",), "wafw00f": ("wafw00f",),
+    "nikto": ("nikto",), "lynis": ("lynis",), "chkrootkit": ("chkrootkit",),
+    "rkhunter": ("rkhunter",), "exploitdb": ("searchsploit",),
+    "metasploit-framework": ("msfconsole",), "smbclient": ("smbclient",),
+    "rpcbind": ("rpcinfo",), "nfs-common": ("showmount",),
+}
+
+
+class Report:
+    """Append-only report; every tool writes into this single stream."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.stream: TextIO = path.open("w", encoding="utf-8", errors="replace", buffering=1)
+
+    def close(self) -> None:
+        self.stream.flush()
+        self.stream.close()
+
+    def write(self, value: str = "") -> None:
+        self.stream.write(value)
+        if not value.endswith("\n"):
+            self.stream.write("\n")
+        self.stream.flush()
+
+    def section(self, title: str) -> None:
+        self.write("\n" + "═" * 14 + f" {title} " + "═" * 14)
+
+    def stream_command(self, label: str, command: list[str], timeout: int = 300) -> int:
+        self.write(f"\n[COMMAND] {label}")
+        self.write("$ " + shlex.join(command))
+        started = time.monotonic()
+        started_at = dt.datetime.now().astimezone().isoformat()
+        rc, error = 127, ""
+        try:
+            proc = subprocess.Popen(
+                command, stdout=self.stream, stderr=subprocess.STDOUT,
+                text=True, start_new_session=True,
+            )
+            try:
+                rc = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                error = f"timeout after {timeout}s; process terminated"
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    rc = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    rc = proc.wait()
+                if rc == 0:
+                    rc = 124
+        except OSError as exc:
+            rc, error = 127, f"{type(exc).__name__}: {exc}"
+        self.write(
+            f"[RESULT] {label}: exit={rc}; duration={time.monotonic()-started:.2f}s; "
+            f"started={started_at}; finished={dt.datetime.now().astimezone().isoformat()}"
+        )
+        if error:
+            self.write("[ERROR] " + error)
+        return rc
+
+    def capture_command(self, label: str, command: list[str], timeout: int = 300) -> tuple[int, str, str]:
+        """Capture output in memory only when a parser (Nmap XML) needs it."""
+        self.write(f"\n[COMMAND] {label}")
+        self.write("$ " + shlex.join(command))
+        started = time.monotonic()
+        started_at = dt.datetime.now().astimezone().isoformat()
+        rc, stdout, stderr, error = 127, "", "", ""
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, errors="replace",
+                timeout=timeout, check=False,
+            )
+            rc, stdout, stderr = result.returncode, result.stdout, result.stderr
+        except subprocess.TimeoutExpired as exc:
+            rc, stdout, stderr = 124, _decode(exc.stdout), _decode(exc.stderr)
+            error = f"timeout after {timeout}s"
+        except OSError as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        self.write("[STDOUT]")
+        self.write(stdout.rstrip("\n") if stdout else "(empty)")
+        if stderr:
+            self.write("[STDERR]")
+            self.write(stderr.rstrip("\n"))
+        self.write(
+            f"[RESULT] {label}: exit={rc}; duration={time.monotonic()-started:.2f}s; "
+            f"started={started_at}; finished={dt.datetime.now().astimezone().isoformat()}"
+        )
+        if error:
+            self.write("[ERROR] " + error)
+        return rc, stdout, stderr
+
+
+def _decode(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    return value.decode("utf-8", "replace") if isinstance(value, bytes) else value
+
+
+def yes_no(prompt: str, default: bool = False) -> bool:
+    marker = "Y/n" if default else "y/N"
+    try:
+        value = input(f"{prompt} [{marker}]: ").strip().lower()
+    except EOFError:
+        return default
+    return value in {"y", "yes", "д", "да"} if value else default
+
+
+def _probe(command: list[str], timeout: int = 10) -> tuple[int, str]:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace",
+                                timeout=timeout, check=False)
+        return result.returncode, result.stdout
+    except (OSError, subprocess.SubprocessError):
+        return 127, ""
+
+
+def _local_ip(value: str) -> bool:
+    try:
+        address = ipaddress.ip_address(value)
+        return address.version == 4 and (address.is_private or address.is_link_local)
+    except ValueError:
+        return False
+
+
+def _privileged(command: list[str]) -> list[str]:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return command
+    return ["sudo", *command] if shutil.which("sudo") else command
+
+
+def package_inventory(report: Report) -> dict[str, list[str]]:
+    report.section("KALI TOOLCHAIN INVENTORY")
+    missing: dict[str, list[str]] = {}
+    for package, binaries in PACKAGE_TOOLS.items():
+        absent = [name for name in binaries if not shutil.which(name)]
+        if absent:
+            missing[package] = absent
+    installed = 0
+    for name, category, policy, purpose in TOOL_CATALOG:
+        path = shutil.which(name)
+        state = "AVAILABLE" if path else "MISSING"
+        installed += bool(path)
+        report.write(f"{state:<9} {name:<20} {category:<22} policy={policy:<12} {path or '-'}")
+    report.write(f"TOOL CATALOG: {len(TOOL_CATALOG)} entries; {installed} binaries available.")
+    report.section("INSTALLED PACKAGE DATABASE")
+    if shutil.which("dpkg-query"):
+        report.stream_command("Complete dpkg package/version list", ["dpkg-query", "-W"], timeout=90)
+    else:
+        report.write("dpkg-query unavailable.")
+    return missing
+
+
+def offer_install(report: Report, missing: dict[str, list[str]]) -> None:
+    if not missing:
+        report.write("All recommended diagnostic packages are installed.")
+        return
+    rc, output = _probe(["apt-cache", "pkgnames"], timeout=45)
+    available = set(output.splitlines()) if rc == 0 else set()
+    packages = sorted(
+        package for package in missing
+        if not available or package in available
+    )
+    report.section("MISSING TOOL INSTALLATION")
+    for package in packages:
+        report.write(f"{package}: missing {', '.join(missing[package])}")
+    unavailable = sorted(set(missing) - set(packages))
+    if unavailable:
+        report.write("Not present in APT index: " + ", ".join(unavailable))
+    if not packages:
+        return
+    if not yes_no(
+        f"Установить ВСЕ отсутствующие рекомендуемые диагностические пакеты ({len(packages)})?",
+        default=False,
+    ):
+        report.write("Automatic package installation declined.")
+        return
+    if not shutil.which("apt-get") or not shutil.which("sudo"):
+        report.write("APT or sudo unavailable; install missing packages manually.")
+        return
+    report.stream_command("APT update", ["sudo", "apt-get", "update"], timeout=900)
+    report.stream_command(
+        "Install all missing recommended packages",
+        ["sudo", "apt-get", "install", "-y", *packages], timeout=3600,
+    )
+    report.section("POST-INSTALL CHECK")
+    for package, binaries in PACKAGE_TOOLS.items():
+        absent = [name for name in binaries if not shutil.which(name)]
+        report.write(f"{package}: " + ("MISSING " + ", ".join(absent) if absent else "READY"))
+
+
+def detect_interface(report: Report, requested: str = "auto") -> str:
+    report.section("AUTOMATIC INTERFACE DETECTION")
+    if requested != "auto":
+        rc, _ = _probe(["ip", "-j", "link", "show", "dev", requested])
+        if rc:
+            raise RuntimeError(f"Interface not found: {requested}")
+        report.write(f"Interface explicitly supplied by CLI: {requested}")
+        return requested
+    rc, routes = _probe(["ip", "-j", "route", "show", "default"])
+    candidates: list[tuple[int, str]] = []
+    if rc == 0:
+        try:
+            for route in json.loads(routes):
+                dev = route.get("dev")
+                if dev and dev != "lo":
+                    candidates.append((int(route.get("metric", 0)), str(dev)))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            pass
+    candidates.sort()
+    interfaces: set[str] = set()
+    if shutil.which("tshark"):
+        rc, output, _ = report.capture_command("TShark capture interfaces", ["tshark", "-D"], timeout=15)
+        for line in output.splitlines():
+            match = re.match(r"^\s*\d+[.)]\s+(\S+)", line)
+            if match:
+                interfaces.add(match.group(1))
+    for _, dev in candidates:
+        if not interfaces or dev in interfaces:
+            report.write(f"AUTO SELECTED DEFAULT-ROUTE INTERFACE: {dev}")
+            return dev
+    rc, output = _probe(["ip", "-j", "-4", "addr", "show"])
+    if rc == 0:
+        try:
+            for item in json.loads(output):
+                dev = item.get("ifname", "")
+                if dev == "lo" or item.get("operstate") == "DOWN":
+                    continue
+                if any(
+                    address.get("scope") == "global" and _local_ip(address.get("local", ""))
+                    for address in item.get("addr_info", [])
+                ):
+                    report.write(f"AUTO SELECTED FALLBACK INTERFACE: {dev}")
+                    return dev
+        except (ValueError, TypeError, json.JSONDecodeError):
+            pass
+    if "any" in interfaces:
+        report.write("No default route found; using TShark interface 'any'.")
+        return "any"
+    raise RuntimeError("Could not auto-detect a suitable network interface.")
+
+
+def validate_scope(raw: str) -> str:
+    network = ipaddress.ip_network(raw, strict=False)
+    if network.version != 4 or not (network.is_private or network.is_link_local):
+        raise ValueError("Only private or link-local IPv4 scopes are allowed.")
+    if network.num_addresses > MAX_SCOPE_ADDRESSES:
+        raise ValueError(f"{network} exceeds the {MAX_SCOPE_ADDRESSES}-address scan limit.")
+    return str(network)
+
+
+def detect_scopes(report: Report, interface: str, explicit_target: str | None = None) -> list[str]:
+    report.section("AUTOMATIC SUBNET DETECTION")
+    if explicit_target:
+        scope = validate_scope(explicit_target)
+        report.write(f"CLI scope: {scope}")
+        return [scope]
+    source_interface = interface
+    if interface == "any":
+        rc, output = _probe(["ip", "-j", "route", "get", "1.1.1.1"])
+        if rc == 0:
+            try:
+                source_interface = json.loads(output)[0].get("dev", interface)
+            except (ValueError, TypeError, IndexError, json.JSONDecodeError):
+                pass
+    rc, output, _ = report.capture_command(
+        f"Read IPv4 CIDRs on {source_interface}",
+        ["ip", "-j", "-4", "addr", "show", "dev", source_interface], timeout=10,
+    )
+    if rc:
+        report.write("Subnet auto-detection failed; active checks will not run.")
+        return []
+    scopes: list[str] = []
+    try:
+        for item in json.loads(output):
+            for address in item.get("addr_info", []):
+                if address.get("family") != "inet" or address.get("scope") != "global":
+                    continue
+                try:
+                    scope = validate_scope(
+                        str(ipaddress.ip_interface(
+                            f"{address['local']}/{address['prefixlen']}"
+                        ).network)
+                    )
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if scope not in scopes:
+                    scopes.append(scope)
+    except (ValueError, TypeError, json.JSONDecodeError):
+        pass
+    for scope in scopes:
+        report.write(f"AUTO-DETECTED SUBNET: {scope}")
+    if not scopes:
+        report.write("No bounded private/link-local subnet detected on the selected interface.")
+    return scopes
+
+
+def local_diagnostics(report: Report, interface: str) -> None:
+    report.section("LOCAL HOST AND NETWORK DIAGNOSTICS")
+    commands = [
+        ("System", ["uname", "-a"]), ("Identity", ["id"]), ("Uptime", ["uptime"]),
+        ("Interface counters", ["ip", "-s", "link", "show"]),
+        ("All IP addresses", ["ip", "-j", "addr", "show"]),
+        ("Routing tables", ["ip", "route", "show", "table", "all"]),
+        ("ARP/neighbor cache", ["ip", "neigh", "show"]),
+        ("Listening sockets", ["ss", "-tulpen"]), ("All sockets", ["ss", "-tunap"]),
+        ("Process/socket map", ["lsof", "-nP", "-i"]),
+        ("Wi-Fi state", ["iw", "dev"]), ("Wi-Fi capabilities", ["iw", "list"]),
+        ("RFKill", ["rfkill", "list"]), ("NetworkManager", ["nmcli", "general", "status"]),
+        ("NetworkManager devices", ["nmcli", "device", "status"]),
+        ("DNS resolver", ["resolvectl", "status"]), ("Interface hardware", ["ethtool", interface]),
+    ]
+    for label, command in commands:
+        if shutil.which(command[0]):
+            report.stream_command(label, command, timeout=45)
+        else:
+            report.write(f"[SKIPPED] {label}: {command[0]} unavailable")
+    resolv = Path("/etc/resolv.conf")
+    if resolv.exists():
+        report.section("/etc/resolv.conf")
+        report.write(resolv.read_text(encoding="utf-8", errors="replace"))
+
+
+def capture_network(report: Report, interface: str, seconds: int, pcap: Path) -> int:
+    report.section("PHASE 1 — TRAFFIC CAPTURE")
+    command = ["tshark", "-n", "-i", interface, "-a", f"duration:{seconds}", "-w", str(pcap)]
+    print(f"Capture: {interface} for {seconds // 60} minute(s)")
+    return report.stream_command("TShark live capture", command, timeout=seconds + 60)
+
+
+def capture_monitor(report: Report, interface: str, seconds: int, pcap: Path) -> int:
+    if not shutil.which("airmon-ng") or not shutil.which("airodump-ng"):
+        report.write("Monitor mode unavailable: install aircrack-ng.")
+        return 127
+    if not yes_no(f"Переключить {interface} в monitor mode? Wi-Fi временно отключится.", False):
+        report.write("Monitor mode was declined.")
+        return 130
+    before = _monitor_interfaces()
+    nm_active = _probe_text(["systemctl", "is-active", "NetworkManager"]) == "active"
+    radio = _probe_text(["nmcli", "-t", "-f", "WIFI", "radio"]) or "enabled"
+    connection = _probe_text(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", interface])
+    if connection in {"", "--"}:
+        connection = ""
+    with tempfile.TemporaryDirectory(prefix="netra-wireless-") as tmp:
+        work = Path(tmp)
+        start_rc = report.stream_command(
+            "Enable monitor mode", _privileged(["airmon-ng", "start", interface]), timeout=90,
+        )
+        monitor_if = _detect_monitor(before, interface)
+        if start_rc or not monitor_if:
+            report.write("Monitor mode startup incomplete; rollback requested.")
+            report.stream_command(
+                "Rollback monitor-mode startup",
+                _privileged(["airmon-ng", "stop", monitor_if or interface]), timeout=90,
+            )
+            restore_wifi(report, interface, radio, connection, nm_active)
+            return start_rc or 1
+        prefix = work / "survey"
+        rc = report.stream_command(
+            "Passive Wi-Fi channel survey",
+            _privileged([
+                "airodump-ng", "--band", "abg", "--write", str(prefix),
+                "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if,
+            ]),
+            timeout=seconds + 45,
+        )
+        for path in sorted(work.glob("survey-*.csv")):
+            report.section(f"PASSIVE WI-FI INVENTORY — {path.name}")
+            report.write(path.read_text(encoding="utf-8", errors="replace"))
+        for path in sorted(work.glob("survey-*.netxml")):
+            report.section(f"PASSIVE WI-FI NETXML — {path.name}")
+            report.write(path.read_text(encoding="utf-8", errors="replace"))
+        caps = sorted(work.glob("survey-*.cap"))
+        if caps:
+            converted = report.stream_command(
+                "Convert 802.11 capture to final PCAPNG",
+                ["tshark", "-n", "-r", str(caps[0]), "-w", str(pcap)], timeout=1800,
+            )
+            if converted:
+                rc = converted
+        else:
+            report.write("No airodump-ng capture file was produced.")
+            rc = rc or 1
+        report.stream_command(
+            "Stop monitor mode", _privileged(["airmon-ng", "stop", monitor_if]), timeout=90,
+        )
+        restore_wifi(report, interface, radio, connection, nm_active)
+        return rc
+
+
+def _privileged(command: list[str]) -> list[str]:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return command
+    return ["sudo", *command] if shutil.which("sudo") else command
+
+
+def _probe_text(command: list[str]) -> str:
+    rc, output = _probe(command, timeout=10)
+    return output.strip() if rc == 0 else ""
+
+
+def _monitor_interfaces() -> set[str]:
+    rc, output = _probe(["iw", "dev"])
+    if rc:
+        return set()
+    current, result = "", set()
+    for line in output.splitlines():
+        match = re.match(r"\s*Interface\s+(\S+)", line)
+        if match:
+            current = match.group(1)
+        if current and re.match(r"\s*type\s+monitor\b", line):
+            result.add(current)
+    return result
+
+
+def _detect_monitor(before: set[str], interface: str) -> str:
+    after = _monitor_interfaces()
+    created = sorted(after - before)
+    if interface in after:
+        return interface
+    return created[0] if created else ""
+
+
+def restore_wifi(
+    report: Report, interface: str, radio: str, connection: str, nm_active: bool,
+) -> None:
+    report.section("WIRELESS RESTORATION")
+    if shutil.which("nmcli"):
+        if radio.lower() == "enabled":
+            report.stream_command("Enable Wi-Fi radio", ["nmcli", "radio", "wifi", "on"], timeout=30)
+        report.stream_command(
+            "Return adapter to managed mode",
+            ["nmcli", "device", "set", interface, "managed", "yes"], timeout=30,
+        )
+        if connection:
+            report.stream_command(
+                "Restore saved Wi-Fi connection",
+                ["nmcli", "connection", "up", "id", connection, "ifname", interface],
+                timeout=90,
+            )
+    if nm_active:
+        report.stream_command(
+            "Ensure NetworkManager is active",
+            ["systemctl", "start", "NetworkManager"], timeout=30,
+        )
+
+
+def analyze_capture(report: Report, pcap: Path) -> dict[str, int]:
+    report.section("PHASE 2 — OFFLINE DPI AND PCAPNG ANALYSIS")
+    results: dict[str, int] = {}
+    jobs = [
+        ("Protocol hierarchy", ["-q", "-z", "io,phs"]),
+        ("TCP conversations", ["-q", "-z", "conv,tcp"]),
+        ("UDP conversations", ["-q", "-z", "conv,udp"]),
+        ("IP endpoints", ["-q", "-z", "endpoints,ip"]),
+        ("Expert diagnostics", ["-q", "-z", "expert"]),
+    ]
+    for label, args in jobs:
+        results[label] = report.stream_command(
+            label, ["tshark", "-n", "-r", str(pcap), *args], timeout=1800,
+        )
+    results["Packet field index"] = report.stream_command(
+        "Packet index — addresses, protocols, ports, DNS/HTTP/TLS metadata",
+        [
+            "tshark", "-n", "-r", str(pcap), "-T", "fields",
+            "-E", "header=y", "-E", "separator=\t", "-E", "quote=d",
+            "-E", "occurrence=a",
+            "-e", "frame.number", "-e", "frame.time_epoch",
+            "-e", "eth.src", "-e", "eth.dst", "-e", "ip.src", "-e", "ip.dst",
+            "-e", "ipv6.src", "-e", "ipv6.dst", "-e", "frame.protocols",
+            "-e", "frame.len", "-e", "_ws.col.info", "-e", "tcp.srcport",
+            "-e", "tcp.dstport", "-e", "udp.srcport", "-e", "udp.dstport",
+            "-e", "dns.qry.name", "-e", "http.host", "-e", "http.request.uri",
+            "-e", "tls.handshake.extensions_server_name",
+        ], timeout=1800,
+    )
+    results["Verbose packet dissection"] = report.stream_command(
+        "Verbose packet dissection — first 3000 frames",
+        ["tshark", "-n", "-r", str(pcap), "-c", "3000", "-V"], timeout=1800,
+    )
+    for binary, command in [
+        ("capinfos", ["capinfos", str(pcap)]),
+        ("tcpdump", ["tcpdump", "-nn", "-r", str(pcap), "-c", "2000"]),
+    ]:
+        if shutil.which(binary):
+            results[binary] = report.stream_command(
+                f"Independent PCAPNG inspection — {binary}", command, timeout=900,
+            )
+    return results
+
+
+def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    records = []
+    for host in root.findall("host"):
+        address = next(
+            (item.get("addr", "") for item in host.findall("address")
+             if item.get("addrtype") in {"ipv4", "ipv6"}), ""
+        )
+        if not address:
+            continue
+        services = []
+        for port in host.findall("./ports/port"):
+            state, service = port.find("state"), port.find("service")
+            services.append({
+                "port": int(port.get("portid", "0")),
+                "protocol": port.get("protocol", "tcp"),
+                "state": state.get("state", "") if state is not None else "",
+                "name": service.get("name", "") if service is not None else "",
+                "product": service.get("product", "") if service is not None else "",
+                "version": service.get("version", "") if service is not None else "",
+                "extrainfo": service.get("extrainfo", "") if service is not None else "",
+            })
+        records.append({"address": address, "services": services})
+    return records
+
+
+def discover_hosts(report: Report, scopes: list[str], interface: str) -> list[str]:
+    report.section("PHASE 3 — NMAP HOST DISCOVERY (NO PORTS)")
+    found: set[str] = set()
+    for scope in scopes:
+        command = [
+            "nmap", "-n", "-sn", "-PE", "-PP", "-PM",
+            "-PS21,22,23,25,53,80,110,111,135,139,143,443,445,993,995,1723,3306,3389,5900,8080,8443,9200,27017",
+            "-PA80,443,445", "-PU53,123,161", "-PR", "-T4",
+            "--max-retries", "1", "--host-timeout", "120s", "-oX", "-", scope,
+        ]
+        rc, xml, _ = report.capture_command(
+            f"Nmap -sn discovery — {scope}", command, timeout=1200,
+        )
+        for host in parse_nmap_xml(xml):
+            found.add(host["address"])
+        if shutil.which("arp-scan"):
+            arp_rc, arp_out, arp_err = report.capture_command(
+                f"ARP discovery cross-check — {scope}",
+                _privileged(["arp-scan", "--interface", interface, scope, "--retry=2"]),
+                timeout=900,
+            )
+            for line in (arp_out + "\n" + arp_err).splitlines():
+                match = re.match(r"\s*((?:\d{1,3}\.){3}\d{1,3})\s+", line)
+                if match and _in_scope(match.group(1), scope):
+                    found.add(match.group(1))
+        if shutil.which("fping"):
+            fp_rc, fp_out, fp_err = report.capture_command(
+                f"fping cross-check — {scope}", ["fping", "-a", "-g", scope], timeout=900,
+            )
+            for address in re.findall(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", fp_out + "\n" + fp_err):
+                if _in_scope(address, scope):
+                    found.add(address)
+        report.write(f"Scope {scope}: nmap exit={rc}; merged live hosts={len(found)}")
+    hosts = sorted(found, key=lambda value: int(ipaddress.ip_address(value)))
+    report.write(f"DISCOVERED HOSTS: {len(hosts)}")
+    for host in hosts:
+        report.write(f"HOST {host}")
+    return hosts
+
+
+def _in_scope(address: str, scope: str) -> bool:
+    try:
+        return ipaddress.ip_address(address) in ipaddress.ip_network(scope, strict=False)
+    except ValueError:
+        return False
+
+
+def quick_port_scan(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
+    """Fast profile uses Nmap -F: the 100 most common TCP ports."""
+    if not hosts:
+        report.write("No discovered hosts; fast port scan skipped.")
+        return []
+    report.section("PHASE 4 — FAST TCP SERVICE INVENTORY")
+    command = [
+        "nmap", "-n", "-F", "-sV", "--version-light", "--reason",
+        "-T4", "--max-retries", "1", "--max-rate", "500",
+        "--host-timeout", "120s", "-oX", "-", *hosts,
+    ]
+    rc, xml, _ = report.capture_command(
+        "Nmap fast scan — top 100 common TCP ports", command,
+        timeout=max(900, 180 * len(hosts)),
+    )
+    records = parse_nmap_xml(xml)
+    report.write(f"Fast TCP scan exit={rc}; returned hosts={len(records)}")
+    for host in records:
+        opened = [service for service in host["services"] if service["state"] == "open"]
+        report.write(f"{host['address']}: {len(opened)} open TCP service(s)")
+        for service in opened:
+            report.write(
+                f"  tcp/{service['port']} {service['name']} "
+                f"{service['product']} {service['version']} {service['extrainfo']}".rstrip()
+            )
+    return records
+
+
+def potential_entry_points(report: Report, records: list[dict[str, Any]]) -> None:
+    labels = {
+        20: "FTP-DATA", 21: "FTP", 22: "SSH", 23: "TELNET", 25: "SMTP",
+        53: "DNS", 69: "TFTP", 80: "HTTP", 110: "POP3", 111: "RPCBIND",
+        123: "NTP", 135: "MS-RPC", 139: "NETBIOS", 143: "IMAP",
+        161: "SNMP", 389: "LDAP", 443: "HTTPS", 445: "SMB",
+        465: "SMTPS", 514: "SYSLOG", 587: "SMTP-SUBMISSION", 631: "IPP",
+        636: "LDAPS", 873: "RSYNC", 993: "IMAPS", 995: "POP3S",
+        1080: "SOCKS", 1433: "MSSQL", 1521: "ORACLE", 1883: "MQTT",
+        2049: "NFS", 2375: "DOCKER-API", 2376: "DOCKER-TLS",
+        3306: "MYSQL", 3389: "RDP", 4444: "ALT-REMOTE",
+        5000: "HTTP-ALT", 5432: "POSTGRESQL", 5900: "VNC",
+        5985: "WINRM-HTTP", 5986: "WINRM-HTTPS", 6379: "REDIS",
+        6443: "KUBERNETES-API", 8000: "HTTP-ALT", 8080: "HTTP-ALT",
+        8081: "HTTP-ALT", 8443: "HTTPS-ALT", 8888: "HTTP-ALT",
+        9000: "HTTP-ALT", 9090: "COCKPIT/HTTP-ALT", 9200: "ELASTICSEARCH",
+        9300: "ELASTICSEARCH-CLUSTER", 11211: "MEMCACHED",
+        15672: "RABBITMQ-MGMT", 27017: "MONGODB",
+    }
+    report.section("EXPOSURE AND POTENTIAL ENTRY-POINT REVIEW")
+    total = 0
+    for host in records:
+        for service in host["services"]:
+            if service["state"] != "open":
+                continue
+            label = labels.get(service["port"], service.get("name", "unknown").upper())
+            report.write(
+                f"{host['address']}:{service['port']}/{service['protocol']} "
+                f"{label} — {service.get('product', '')} {service.get('version', '')}".rstrip()
+            )
+            total += 1
+    report.write(f"Open services reviewed: {total}")
+    report.write("Exposure indicators are not proof of a vulnerability.")
+
+
+def metasploit_checks(report: Report, records: list[dict[str, Any]]) -> None:
+    if not shutil.which("msfconsole"):
+        report.write("Metasploit not installed; version-only checks skipped.")
+        return
+    modules = {
+        "http": "auxiliary/scanner/http/http_version",
+        "https": "auxiliary/scanner/http/http_version",
+        "ssh": "auxiliary/scanner/ssh/ssh_version",
+        "smb": "auxiliary/scanner/smb/smb_version",
+    }
+    tasks = {
+        (modules[service["name"].lower()], host["address"], service["port"])
+        for host in records
+        for service in host["services"]
+        if service["state"] == "open" and service["protocol"] == "tcp"
+        and service["name"].lower() in modules
+    }
+    if not tasks:
+        report.write("No HTTP/SSH/SMB endpoints for Metasploit version modules.")
+        return
+    if not yes_no(
+        f"Запустить Metasploit version-only auxiliary checks ({len(tasks)} служб)? Это может занять время.",
+        False,
+    ):
+        report.write("Metasploit checks declined.")
+        return
+    commands = []
+    for module, host, port in sorted(tasks):
+        commands.extend([
+            f"use {module}", f"set RHOSTS {host}", f"set RPORT {port}",
+            "set THREADS 8", "run", "back",
+        ])
+    commands.append("exit -y")
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", prefix="netra-msf-", suffix=".rc", delete=False,
+    ) as stream:
+        stream.write("\n".join(commands) + "\n")
+        resource = Path(stream.name)
+    try:
+        report.stream_command(
+            "Metasploit auxiliary version identification only",
+            ["msfconsole", "-q", "-r", str(resource)], timeout=3600,
+        )
+    finally:
+        resource.unlink(missing_ok=True)
+
+
+def supplemental_services(report: Report, records: list[dict[str, Any]]) -> None:
+    report.section("SUPPLEMENTAL SERVICE RECONNAISSANCE")
+    web: set[tuple[str, int, bool]] = set()
+    tls: set[tuple[str, int]] = set()
+    count = 0
+    for host in records:
+        address = host["address"]
+        ports = {
+            service["port"] for service in host["services"]
+            if service["state"] == "open" and service["protocol"] == "tcp"
+        }
+        if 111 in ports and shutil.which("rpcinfo"):
+            report.stream_command(f"RPC program inventory — {address}", ["rpcinfo", "-p", address], timeout=90)
+            count += 1
+        if 2049 in ports and shutil.which("showmount"):
+            report.stream_command(f"NFS export metadata — {address}", ["showmount", "-e", address], timeout=90)
+            count += 1
+        if 445 in ports and shutil.which("smbclient"):
+            report.stream_command(
+                f"SMB share metadata — {address}",
+                ["smbclient", "-L", f"//{address}", "-N", "-g"], timeout=120,
+            )
+            count += 1
+        for service in host["services"]:
+            if service["state"] != "open" or service["protocol"] != "tcp":
+                continue
+            port, name = service["port"], service["name"].lower()
+            secure = name in {"https", "ssl", "imaps", "pop3s", "smtps"} or port in {
+                443, 465, 636, 853, 990, 993, 995, 8443, 9443,
+            }
+            if secure:
+                tls.add((address, port))
+            if name in {"http", "https", "http-proxy"} or port in {
+                80, 443, 8000, 8008, 8080, 8081, 8443, 8888, 9000, 9443,
+            }:
+                web.add((address, port, secure))
+
+    for address, port in sorted(tls):
+        if shutil.which("sslscan"):
+            report.stream_command(
+                f"TLS posture — {address}:{port}",
+                ["sslscan", "--no-colour", f"{address}:{port}"], timeout=240,
+            )
+            count += 1
+        elif shutil.which("testssl.sh"):
+            report.stream_command(
+                f"TLS posture — {address}:{port}",
+                ["testssl.sh", "--fast", "--warnings", "off", "--quiet", f"{address}:{port}"],
+                timeout=600,
+            )
+            count += 1
+    for address, port, secure in sorted(web):
+        scheme = "https" if secure or port in {443, 8443, 9443} else "http"
+        url = f"{scheme}://{address}:{port}"
+        if shutil.which("whatweb"):
+            report.stream_command(
+                f"Web fingerprint — {url}", ["whatweb", "--color=never", "--no-errors", url],
+                timeout=120,
+            )
+            count += 1
+        if shutil.which("wafw00f"):
+            report.stream_command(f"WAF fingerprint — {url}", ["wafw00f", url], timeout=120)
+            count += 1
+
+    if shutil.which("searchsploit"):
+        queries = set()
+        for host in records:
+            for service in host["services"]:
+                if service["state"] != "open":
+                    continue
+                product = str(service.get("product") or service.get("name") or "").strip()
+                version = str(service.get("version") or "").strip()
+                query = " ".join(item for item in (product, version) if item).strip()
+                if query:
+                    queries.add(query)
+        for query in sorted(queries)[:40]:
+            report.stream_command(
+                f"Offline SearchSploit reference lookup — {query}",
+                ["searchsploit", query], timeout=45,
+            )
+            count += 1
+    report.write(f"Supplemental service checks executed: {count}")
+
+
+def safe_nse(report: Report, records: list[dict[str, Any]]) -> None:
+    hosts = sorted({host["address"] for host in records})
+    ports = sorted({
+        service["port"] for host in records for service in host["services"]
+        if service["state"] == "open" and service["protocol"] == "tcp"
+    })
+    if not hosts or not ports:
+        report.write("Nmap safe NSE skipped: no open TCP ports.")
+        return
+    report.command_stream(
+        "Nmap safe-category service posture scripts",
+        ["nmap", "-n", "-sV", "-T4", "--max-retries", "1",
+         "--script", "safe", "-p", ",".join(map(str, ports)), *hosts],
+        timeout=max(1200, 300 * len(hosts)),
+    )
+
+
+def extended_scans(report: Report, hosts: list[str]) -> None:
+    if not hosts:
+        return
+    if yes_no(
+        f"Запустить полный TCP sweep портов 1–65535 для {len(hosts)} узлов? Это долгая команда.",
+        False,
+    ):
+        command = [
+            "nmap", "-n", "-p-", "-sV", "--version-light", "--reason",
+            "-T4", "--max-retries", "1", "--max-rate", "1000",
+            "--host-timeout", "5m", "-oX", "-", *hosts,
+        ]
+        report.capture_command(
+            "Nmap full TCP sweep — ports 1-65535", command,
+            timeout=max(1800, 420 * len(hosts)),
+        )
+    if yes_no(
+        f"Запустить UDP inventory top 50 для {len(hosts)} узлов? UDP может сканироваться долго.",
+        False,
+    ):
+        command = [
+            "nmap", "-n", "-sU", "--top-ports", "50", "-sV", "--version-light",
+            "-T4", "--max-retries", "1", "--host-timeout", "5m", "-oX", "-", *hosts,
+        ]
+        report.capture_command(
+            "Nmap UDP top-50 scan", command, timeout=max(1800, 600 * len(hosts)),
+        )
+
+
+def nikto_checks(report: Report, records: list[dict[str, Any]]) -> None:
+    if not shutil.which("nikto"):
+        report.write("Nikto unavailable; not installed.")
+        return
+    targets = set()
+    for host in records:
+        for service in host["services"]:
+            name, port = service["name"].lower(), service["port"]
+            if service["state"] == "open" and (
+                name in {"http", "https", "http-proxy"} or port in {80, 443, 8000, 8080, 8443, 8888}
+            ):
+                scheme = "https" if name == "https" or port in {443, 8443} else "http"
+                targets.add((host["address"], port, scheme))
+    if not targets:
+        report.write("Nikto: no web endpoints.")
+        return
+    if not yes_no(
+        f"Запустить Nikto для {len(targets)} web endpoints? Это может занять много времени.",
+        False,
+    ):
+        report.write("Nikto declined.")
+        return
+    for host, port, scheme in sorted(targets):
+        url = f"{scheme}://{host}:{port}"
+        report.stream_command(
+            f"Nikto web posture scan — {url}",
+            ["nikto", "-host", url, "-nointeractive", "-maxtime", "5m"], timeout=360,
+        )
+
+
+def local_audit(report: Report) -> None:
+    tasks = []
+    if shutil.which("lynis"):
+        tasks.append(("Lynis", ["lynis", "audit", "system", "--quick", "--no-colors"]))
+    if shutil.which("chkrootkit"):
+        tasks.append(("chkrootkit", ["chkrootkit", "-q"]))
+    if shutil.which("rkhunter"):
+        tasks.append(("rkhunter", ["rkhunter", "--check", "--sk", "--nocolors"]))
+    if not tasks:
+        report.write("No local host security-audit utilities installed.")
+        return
+    if not yes_no(
+        f"Запустить локальный аудит Kali ({', '.join(x[0] for x in tasks)})? Это долгая команда.",
+        False,
+    ):
+        report.write("Local host audit declined.")
+        return
+    for label, command in tasks:
+        report.stream_command(f"Local host audit — {label}", command, timeout=1800)
+
+
+def write_summary(
+    report: Report, interface: str, scopes: list[str], hosts: list[str],
+    records: list[dict[str, Any]], pcap: Path,
+) -> None:
+    report.section("FINAL SUMMARY")
+    report.write(f"NETRA {VERSION}")
+    report.write(f"Interface: {interface}")
+    report.write("Auto-detected scope(s): " + (", ".join(scopes) if scopes else "none"))
+    report.write(f"Hosts discovered: {len(hosts)}")
+    report.write(f"Hosts with fast TCP results: {len(records)}")
+    total = sum(
+        service["state"] == "open"
+        for host in records for service in host["services"]
+    )
+    report.write(f"Open TCP observations in fast profile: {total}")
+    for host in hosts:
+        report.write(f"HOST {host}")
+    report.write(f"PCAPNG bytes: {pcap.stat().st_size if pcap.exists() else 0}")
+    report.write("Result files: report.txt and traffic_capture.pcapng only.")
+    report.write("Exposure hints are leads for review, not confirmed vulnerabilities.")
+    report.write("No exploits, payloads, credential attacks, brute force, deauth, injection or DoS were run.")
+    report.write("Finished: " + dt.datetime.now().astimezone().isoformat())
+
+
+def run_field_session(
+    report: Report, output_dir: Path, *,
+    interface_arg: str = "auto", duration_minutes: int = 5,
+    monitor: bool = False, target_arg: str | None = None,
+) -> int:
+    pcap = output_dir / "traffic_capture.pcapng"
+    report.section("NETRA FIELD SESSION")
+    report.write(f"Version: {VERSION}")
+    report.write(f"Started: {dt.datetime.now().astimezone().isoformat()}")
+    report.write(f"Output directory: {output_dir}")
+    report.write("Artifact contract: exactly report.txt + traffic_capture.pcapng.")
+    report.write(f"Capture: {duration_minutes} minute(s); mode={'monitor' if monitor else 'network'}")
+
+    missing = package_inventory(report)
+    offer_install(report, missing)
+    if not shutil.which("tshark"):
+        report.write("FATAL: TShark remains unavailable. No capture was started.")
+        return 2
+    try:
+        interface = detect_interface(report, interface_arg)
+        scopes = detect_scopes(report, interface, target_arg)
+    except (RuntimeError, ValueError) as exc:
+        report.write(f"FATAL: {exc}")
+        return 2
+    local_diagnostics(report, interface)
+
+    if not yes_no(
+        f"Начать захват на {interface} на {duration_minutes} минут? Это длительная операция.",
+        default=True,
+    ):
+        report.write("Capture declined; no PCAPNG was produced.")
+        return 0
+    if monitor:
+        capture_rc = capture_monitor(report, interface, duration_minutes * 60, pcap)
+    else:
+        capture_rc = capture_network(report, interface, duration_minutes * 60, pcap)
+    if not pcap.exists() or pcap.stat().st_size < 64:
+        report.write(f"FATAL: capture did not produce a valid PCAPNG (exit={capture_rc}).")
+        return 3
+
+    analyze_capture(report, pcap)
+    report.section("ACTIVE LOCAL NETWORK ASSESSMENT")
+    report.write("Auto-detected scope(s): " + (", ".join(scopes) if scopes else "none"))
+    active = bool(scopes) and bool(shutil.which("nmap")) and yes_no(
+        "Разрешить активную проверку автоматически обнаруженной локальной сети?",
+        default=False,
+    )
+    hosts: list[str] = []
+    records: list[dict[str, Any]] = []
+    if not scopes:
+        report.write("Active checks skipped: subnet auto-detection produced no safe scope.")
+    elif not shutil.which("nmap"):
+        report.write("Active checks unavailable: Nmap is not installed.")
+    elif not active:
+        report.write("Operator declined active checks.")
+    else:
+        hosts = discover_hosts(report, scopes, interface)
+        records = quick_port_scan(report, hosts)
+        potential_entry_points(report, records)
+
+        # Metasploit runs immediately after the fast (100-port) service inventory.
+        # Optional full/UDP scans occur after it, so they cannot delay this stage.
+        metasploit_checks(report, records)
+        safe_nse(report, records)
+        supplemental_services(report, records)
+        nikto_checks(report, records)
+        local_audit(report)
+        extended_scans(report, hosts)
+
+    write_summary(report, interface, scopes, hosts, records, pcap)
+    return 0
