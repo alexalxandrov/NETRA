@@ -114,3 +114,13 @@ TEXT["ru"].update({
     "local_offline":"ЛОКАЛЬНО · ОФЛАЙН · БЕЗ ИИ","live_idle":"●  ОЖИДАНИЕ","live_capture":"●  ЗАХВАТ",
     "about_text":"NETRA 0.1.0\nЛокальная сетевая обсерватория\nБез ИИ · Без облака · Без телеметрии",
 })
+
+
+TEXT["en"].update({
+    "capture_file_mb":"Capture file size (MB)","capture_ring_files":"Rotating capture files",
+    "capture_retention_hint":"Ring buffer prevents unlimited disk growth; oldest files are overwritten when full.",
+})
+TEXT["ru"].update({
+    "capture_file_mb":"Размер файла захвата (МБ)","capture_ring_files":"Количество циклических файлов",
+    "capture_retention_hint":"Циклическая запись ограничивает расход диска; старые файлы перезаписываются при заполнении.",
+})
