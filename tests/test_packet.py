@@ -75,3 +75,11 @@ def test_parse_tshark_interface_list_with_optional_descriptions():
     assert parse_tshark_interfaces(
         "1. wlan0\n2. any\n3. lo (Loopback)\n4) wwan0\n"
     ) == ["wlan0", "any", "lo", "wwan0"]
+
+
+def test_packet_triage_uses_protocol_stack_and_well_known_ports():
+    from netra.core.packet import classify_packet
+    assert classify_packet({"protocol": "tcp", "protocol_stack": "eth:ip:tcp:tls", "dst_port": 443}) == "tls"
+    assert classify_packet({"protocol": "tcp", "src_port": 23}) == "plaintext"
+    assert classify_packet({"protocol": "tcp", "dst_port": 445}) == "services"
+    assert classify_packet({"protocol": "tcp", "info": "TCP Retransmission"}) == "warning"
