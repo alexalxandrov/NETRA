@@ -90,6 +90,8 @@ class Report:
         channels: dict[str, object] = {}
         decoders: dict[str, object] = {}
         buffers: dict[str, list[str]] = {"stdout": [], "stderr": []}
+        separate_stderr = proc.stderr is not None
+        last_display_channel: str | None = None
 
         if proc.stdout is not None:
             channels["stdout"] = proc.stdout
@@ -144,18 +146,26 @@ class Report:
                         if not text:
                             continue
                         buffers[channel].append(text)
-                        self.write_raw(text)
+                        if not capture:
+                            self.write_raw(text)
                         show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
                         if show_on_terminal:
+                            if separate_stderr and last_display_channel != channel:
+                                sys.stdout.write(f"\\n[TOOL {channel.upper()}]\\n")
+                            last_display_channel = channel
                             sys.stdout.write(text)
                             sys.stdout.flush()
                     else:
                         tail = decoders[channel].decode(b"", final=True)
                         if tail:
                             buffers[channel].append(tail)
-                            self.write_raw(tail)
+                            if not capture:
+                                self.write_raw(tail)
                             show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
                             if show_on_terminal:
+                                if separate_stderr and last_display_channel != channel:
+                                    sys.stdout.write(f"\\n[TOOL {channel.upper()}]\\n")
+                                last_display_channel = channel
                                 sys.stdout.write(tail)
                                 sys.stdout.flush()
                         try:
