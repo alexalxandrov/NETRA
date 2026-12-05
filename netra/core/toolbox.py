@@ -337,12 +337,9 @@ def _service_url(host: str, port: int, tls: bool) -> str:
 
 def run_supplemental_checks(records: list[dict[str, Any]], out: Path) -> None:
     """Offline exploit-reference correlation and explicitly approved service probes."""
-    if not records:
-        return
-
     # SearchSploit uses its local database; it does not contact or attack the host.
     if shutil.which("searchsploit"):
-        unique: set[tuple[str, str]] = set()
+        unique: set[str] = set()
         for host in records:
             for service in host.get("services", []):
                 if service.get("state") != "open":
