@@ -9,7 +9,7 @@ The default run is automated. NETRA selects the interface using the default rout
 Every successful run directory contains exactly:
 
 - `report.txt` — complete human-readable report, command lines, stdout/stderr, exit codes, duration, tool inventory, local diagnostics, packet analysis and reconnaissance results.
-- `traffic_capture.pcapng` — original packet capture (or converted passive Wi-Fi capture in monitor mode).
+- `traffic_capture.pcapng` — original packet capture.
 
 No individual tool logs, XML files, JSON inventories, debug sidecars or intermediate scan reports are left in the run directory. Nmap XML is parsed in memory and its command output is embedded in the report. Temporary working files are created only under the system temporary directory and removed after use.
 
@@ -17,9 +17,7 @@ Default location:
 
     ~/NETRA_Results/NETRA_YYYYMMDD_HHMMSS/
 
-Choose another results root:
-
-    netra --output-dir ~/Documents/NETRA
+The results location, capture duration, interface and scan scope are fixed to safe automatic defaults. NETRA has no command-line options: start it with `netra` and nothing else.
 
 The directory and both evidence files are local. Packet captures and reports can contain sensitive network information.
 
@@ -30,7 +28,7 @@ The directory and both evidence files are local. Packet captures and reports can
 3. Select the interface carrying the default route, with fallback to an interface carrying a private IPv4 address.
 4. Detect all bounded private/link-local IPv4 subnets assigned to that interface.
 5. Collect local system/network diagnostics: addresses, routes, neighbour cache, sockets, processes, wireless capabilities, radio state, NetworkManager and DNS resolver.
-6. Capture traffic to PCAPNG. The capture duration defaults to five minutes.
+6. Capture traffic to PCAPNG for five minutes on the automatically selected managed interface.
 7. Run offline DPI with TShark: protocol hierarchy, TCP/UDP conversations, IP endpoints, expert diagnostics, packet-field index and verbose dissection for the first 3000 frames. Capinfos and tcpdump provide independent capture inspection where installed.
 8. Ask once whether to perform active checks against the automatically detected local subnet(s).
 9. If approved, Nmap first runs host discovery with `-sn` (no port inventory in this phase). Results are cross-checked with installed `arp-scan` and `fping`.
@@ -41,24 +39,12 @@ The directory and both evidence files are local. Packet captures and reports can
 
 ## Minimal interaction
 
-NETRA no longer asks the operator to choose menus, interfaces or subnets. It asks only when an operation needs consent:
+NETRA does not ask the operator to choose menus, interfaces, subnets, output paths or capture duration. It asks only when an operation needs consent:
 
 - Install missing recommended diagnostic packages.
-- Start the time-bounded packet capture.
+- Start the five-minute packet capture.
 - Approve or decline active local-network assessment.
 - Confirm commands expected to run for a long time (Metasploit, Nikto, local host audit, full TCP sweep, UDP sweep).
-- With `--monitor`, confirm the temporary Wi-Fi disconnect required to enter monitor mode.
-
-The default capture length is five minutes. Change it without an interactive prompt:
-
-    netra --duration-minutes 10
-
-Use a specific interface or local target only when automatic selection is unsuitable:
-
-    netra --interface eth0
-    netra --target 192.168.1.0/24
-
-The target override is still validated as a private/link-local IPv4 range.
 
 ## Scan order and performance
 
@@ -77,19 +63,13 @@ Examples of diagnostics and adapters include TShark, Nmap, tcpdump, capinfos, ar
 
 The report records each command, arguments, start/finish time, duration, exit code, stdout and stderr. This execution detail is embedded in the report rather than emitted as separate debug files.
 
-## Capture modes
+## Capture mode
 
-Default mode captures on the automatically selected managed interface.
-
-Optional passive Wi-Fi monitor mode:
-
-    netra --monitor
-
-Monitor mode temporarily disconnects the selected Wi-Fi adapter, uses airodump-ng for passive channel hopping, converts the resulting capture to the single final PCAPNG and attempts to restore managed mode and the previous NetworkManager connection. A single radio cannot monitor all channels continuously. Encrypted Wi-Fi payloads remain encrypted without valid decryption material.
+NETRA uses the automatically selected managed network interface. Capture duration is fixed at five minutes. Wi-Fi monitor mode and custom capture/interface/scope settings are not exposed through the command line.
 
 ## Scope and execution policy
 
-- Active network scans are restricted to automatically detected or explicitly supplied private/link-local IPv4 subnets.
+- Active network scans are restricted to automatically detected private/link-local IPv4 subnets.
 - Each subnet must contain no more than 4096 addresses in this release.
 - High-impact or attack-oriented tools are not launched automatically.
 - Metasploit is limited to auxiliary version-identification modules. SearchSploit performs local reference lookup only.
