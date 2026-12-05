@@ -189,6 +189,8 @@ def collect_tool_inventory(out: Path) -> dict[str, Any]:
         "package_inventory_exit_code": packages_rc,
     }
     _write_json(out / "tool_inventory.json", report)
+    for probe in version_probes:
+        _record_debug(out, {"label": "tool_version_probe", **probe})
 
     lines = [
         "NETRA — KALI TOOL INVENTORY",
