@@ -353,6 +353,7 @@ class MainWindow(QMainWindow):
             self.theme_combo = QComboBox()
             self.theme_combo.addItem(self.t("dark"), "dark")
             self.theme_combo.addItem(self.t("light"), "light")
+            self.theme_combo.setCurrentIndex(0 if self.settings.value("theme", "dark") == "dark" else 1)
             self.theme_combo.currentIndexChanged.connect(self._apply_theme)
             form.addRow(self.t("language"), self.language_combo)
             form.addRow(self.t("theme"), self.theme_combo)
@@ -583,7 +584,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
         self.capture_progress.setVisible(False)
-        self.live_label.setText("●  IDLE")
+        self.live_label.setText(self.t("live_idle"))
         self.store.event("capture", "Live capture stopped")
         self._log(self.t("capture_stopped"), "warning")
 
