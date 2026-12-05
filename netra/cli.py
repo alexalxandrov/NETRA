@@ -300,6 +300,13 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
     except (OSError, subprocess.SubprocessError) as exc:
         log.write(f"\nNETRA error: {exc}\n")
         rc = 1
+        if process and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
     finally:
         log.write(f"\n[exit={rc}]\n")
         log.close()
