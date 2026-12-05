@@ -583,8 +583,8 @@ class MainWindow(QMainWindow):
     def _capture_args(self, interface, output_path):
         file_mb = int(self.settings.value("capture_file_mb", 100))
         ring_files = int(self.settings.value("capture_ring_files", 10))
-        args = ["-n", "-l", "-i", interface,
-                "-b", f"filesize:{file_mb * 1024}", "-b", f"files:{ring_files}",
+        args = ["-n", "-l", "-b", f"filesize:{file_mb * 1024}",
+                "-b", f"files:{ring_files}", "-i", interface,
                 "-w", str(output_path), "-P", "-T", "fields",
                 "-E", "separator=/t", "-E", "quote=d"]
         for field in FIELDS:
