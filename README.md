@@ -6,16 +6,16 @@ There is no graphical interface and no Python runtime dependency. The interactiv
 
 ## Workflow
 
-1. Select capture mode: Network or Monitor.
-2. Select the interface and enter capture duration in minutes.
+1. Select Network mode or Wi-Fi Monitor AUTO.
+2. Select the interface and enter capture duration in minutes. Monitor AUTO temporarily switches the adapter into monitor mode, passively channel-hops, then attempts to restore managed mode and the saved NetworkManager connection.
 3. NETRA captures traffic to an original PCAPNG. No DPI, Nmap, Nikto or Metasploit analysis runs during this phase.
 4. After capture stops, choose whether to start offline analysis.
 5. TShark generates protocol hierarchy, TCP/UDP conversations, IP endpoints, expert diagnostics, packet index and verbose packet dissection.
 6. NETRA suggests the selected interface's local IPv4 subnet automatically; confirm or override it with an authorized private/local IP or CIDR.
 7. Nmap discovers live hosts, then (with separate confirmation) inventories all TCP ports and service versions for discovered hosts.
-8. If installed and explicitly approved, Nikto checks discovered HTTP(S) services and Metasploit runs only selected auxiliary version-identification scanners for HTTP, SSH and SMB.
+8. Nmap safe-category NSE checks inspect exposed services/configuration; a separate heuristic report lists potential entry points. If installed and explicitly approved, Nikto checks discovered HTTP(S) services and Metasploit runs only selected auxiliary version-identification scanners for HTTP, SSH and SMB.
 
-No exploit modules, payloads, credential attacks, brute force, deauthentication or traffic injection are run.
+No exploit modules, payloads, credential attacks, brute force, deauthentication or traffic injection are run. Potential entry points are review leads, not confirmed vulnerabilities.
 
 ## Install
 
@@ -33,8 +33,8 @@ The installer uses Kali/Debian APT packages and system Python. No venv, Qt, GUI,
 ## Capture modes
 
 - Network captures on a normal interface.
-- Monitor is offered only for an interface already reported by iw as type monitor. NETRA does not silently change interface mode or bring down Wi-Fi. Configure monitor mode separately using adapter-supported tooling.
-- Monitor-mode visibility depends on adapter, driver, channel and regulatory configuration.
+- Wi-Fi Monitor AUTO uses airmon-ng to enable monitor mode and airodump-ng for passive channel hopping, then calls airmon-ng stop and attempts to restore the original managed connection through NetworkManager. Switching modes temporarily disconnects Wi-Fi and requires confirmation. Recovery depends on the driver and adapter; check wireless_restore_status.txt.
+- Monitor-mode visibility depends on adapter, driver, channel and regulatory configuration. A single radio hops between channels, so it does not capture every channel continuously. Encrypted Wi-Fi payloads remain encrypted unless valid decryption material is separately available.
 
 ## Output archive
 
@@ -51,6 +51,9 @@ Expected files:
 - protocol_hierarchy.txt, tcp_conversations.txt, udp_conversations.txt, ip_endpoints.txt.
 - expert_diagnostics.txt, packet_dissection.txt, packets_index.txt.
 - nmap_*.txt (including the Nmap XML-formatted report stored as text), hosts_up.txt.
+- potential_entry_points.txt — heuristic exposure review.
+- nmap_safe_nse.txt — Nmap NSE safe-category checks.
+- wifi_inventory_*.txt — passive wireless inventory, if Monitor AUTO was selected.
 - nikto_*.txt and Metasploit auxiliary output when approved and available.
 - summary.txt — final overview and artifact inventory.
 
@@ -71,7 +74,7 @@ All report and scan artifacts are text files; the only binary evidence capture i
 - Python 3.11+
 - TShark/Wireshark CLI
 - Nmap for host discovery and full inventory
-- iw for monitor-interface detection
+- iw and aircrack-ng for automatic monitor-mode switching and passive wireless survey
 - Optional: Nikto and Metasploit Framework
 
 ## Development
