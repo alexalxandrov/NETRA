@@ -19,7 +19,28 @@ if ! sudo apt-get update; then
   fi
 fi
 
-sudo apt-get install -y python3 python3-setuptools python3-wheel tshark wireshark-common nmap iw aircrack-ng nikto
+sudo apt-get install -y python3 python3-setuptools python3-wheel tshark wireshark-common tcpdump nmap iw aircrack-ng nikto
+
+# Optional broader diagnostic toolkit. Only packages present in the configured
+# Kali/Debian repositories are selected; unavailable package names are skipped.
+if [[ "${NETRA_INSTALL_EXTENDED_TOOLS:-0}" == "1" ]]; then
+  extended_packages=(
+    arp-scan netdiscover fping traceroute mtr-tiny dnsutils whois ethtool lsof
+    lynis chkrootkit rkhunter whatweb wafw00f sslscan exploitdb smbclient
+    nfs-common rpcbind ldap-utils snmp clamav yara
+  )
+  available_packages=()
+  for package in "${extended_packages[@]}"; do
+    if apt-cache show "$package" >/dev/null 2>&1; then
+      available_packages+=("$package")
+    else
+      echo "Skipping unavailable package: $package"
+    fi
+  done
+  if (( ${#available_packages[@]} > 0 )); then
+    sudo apt-get install -y "${available_packages[@]}"
+  fi
+fi
 
 if [[ "${NETRA_INSTALL_METASPLOIT:-0}" == "1" ]]; then
   sudo apt-get install -y metasploit-framework
