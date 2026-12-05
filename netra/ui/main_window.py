@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QStackedWidget, QTableWidget, QTableWidgetItem, QHeaderView,
     QComboBox, QFileDialog, QMessageBox, QLineEdit, QFormLayout, QDockWidget,
-    QGridLayout, QProgressBar, QTabWidget, QDialog, QDialogButtonBox,
+    QGridLayout, QProgressBar, QTabWidget, QDialog, QDialogButtonBox, QSpinBox,
 )
 
 from netra.core.database import Store
@@ -355,8 +355,21 @@ class MainWindow(QMainWindow):
             self.theme_combo.addItem(self.t("light"), "light")
             self.theme_combo.setCurrentIndex(0 if self.settings.value("theme", "dark") == "dark" else 1)
             self.theme_combo.currentIndexChanged.connect(self._apply_theme)
+            self.capture_file_mb = QSpinBox()
+            self.capture_file_mb.setRange(10, 2048)
+            self.capture_file_mb.setValue(int(self.settings.value("capture_file_mb", 100)))
+            self.capture_file_mb.valueChanged.connect(
+                lambda value: self.settings.setValue("capture_file_mb", value))
+            self.capture_ring_files = QSpinBox()
+            self.capture_ring_files.setRange(2, 100)
+            self.capture_ring_files.setValue(int(self.settings.value("capture_ring_files", 10)))
+            self.capture_ring_files.valueChanged.connect(
+                lambda value: self.settings.setValue("capture_ring_files", value))
             form.addRow(self.t("language"), self.language_combo)
             form.addRow(self.t("theme"), self.theme_combo)
+            form.addRow(self.t("capture_file_mb"), self.capture_file_mb)
+            form.addRow(self.t("capture_ring_files"), self.capture_ring_files)
+            form.addRow(self.t("storage"), QLabel(self.t("capture_retention_hint")))
             form.addRow(self.t("database"), QLabel(self.store.path))
             layout.addWidget(card)
             layout.addStretch()
@@ -568,8 +581,12 @@ class MainWindow(QMainWindow):
         self._refresh_metrics()
 
     def _capture_args(self, interface, output_path):
-        args = ["-n", "-l", "-i", interface, "-w", str(output_path), "-P",
-                "-T", "fields", "-E", "separator=/t", "-E", "quote=d"]
+        file_mb = int(self.settings.value("capture_file_mb", 100))
+        ring_files = int(self.settings.value("capture_ring_files", 10))
+        args = ["-n", "-l", "-i", interface,
+                "-b", f"filesize:{file_mb * 1024}", "-b", f"files:{ring_files}",
+                "-w", str(output_path), "-P", "-T", "fields",
+                "-E", "separator=/t", "-E", "quote=d"]
         for field in FIELDS:
             args.extend(["-e", field])
         return args
