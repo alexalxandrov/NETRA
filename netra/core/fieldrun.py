@@ -152,13 +152,38 @@ def _decode(value: str | bytes | None) -> str:
     return value.decode("utf-8", "replace") if isinstance(value, bytes) else value
 
 
-def yes_no(prompt: str, default: bool = False) -> bool:
-    marker = "Y/n" if default else "y/N"
-    try:
-        value = input(f"{prompt} [{marker}]: ").strip().lower()
-    except EOFError:
-        return default
-    return value in {"y", "yes", "д", "да"} if value else default
+def yes_no(prompt: str) -> bool:
+    """Require a literal yes/no answer; blank input never selects a value."""
+    while True:
+        try:
+            value = input(f"{prompt} [да/нет]: ").strip().lower()
+        except EOFError as exc:
+            raise RuntimeError("Не получен обязательный ответ да/нет.") from exc
+        if value in {"y", "yes", "д", "да"}:
+            return True
+        if value in {"n", "no", "н", "нет"}:
+            return False
+        print("Введите «да» или «нет». Пустой ответ не принимается.")
+
+
+def prompt_integer(prompt: str, minimum: int, maximum: int) -> int:
+    """Read a required integer with explicit range validation."""
+    while True:
+        try:
+            raw = input(f"{prompt} ({minimum}–{maximum}): ").strip()
+        except EOFError as exc:
+            raise RuntimeError("Не получено обязательное числовое значение.") from exc
+        if not raw:
+            print("Пустой ответ не принимается.")
+            continue
+        try:
+            value = int(raw)
+        except ValueError:
+            print("Введите целое число.")
+            continue
+        if minimum <= value <= maximum:
+            return value
+        print(f"Значение должно быть в диапазоне {minimum}–{maximum}.")
 
 
 def _probe(command: list[str], timeout: int = 10) -> tuple[int, str]:
@@ -225,8 +250,7 @@ def offer_install(report: Report, missing: dict[str, list[str]]) -> None:
     if not packages:
         return
     if not yes_no(
-        f"Установить ВСЕ отсутствующие рекомендуемые диагностические пакеты ({len(packages)})?",
-        default=False,
+        f"Установить ВСЕ отсутствующие рекомендуемые диагностические пакеты ({len(packages)})?"
     ):
         report.write("Automatic package installation declined.")
         return
@@ -244,55 +268,134 @@ def offer_install(report: Report, missing: dict[str, list[str]]) -> None:
         report.write(f"{package}: " + ("MISSING " + ", ".join(absent) if absent else "READY"))
 
 
-def detect_interface(report: Report, requested: str = "auto") -> str:
-    report.section("AUTOMATIC INTERFACE DETECTION")
-    if requested != "auto":
-        rc, _ = _probe(["ip", "-j", "link", "show", "dev", requested])
-        if rc:
-            raise RuntimeError(f"Interface not found: {requested}")
-        report.write(f"Interface explicitly supplied by CLI: {requested}")
-        return requested
-    rc, routes = _probe(["ip", "-j", "route", "show", "default"])
-    candidates: list[tuple[int, str]] = []
-    if rc == 0:
+def select_interface(report: Report) -> tuple[str, bool]:
+    """List capture-capable interfaces and require the operator to choose one."""
+    report.section("INTERFACE SELECTION")
+    rc, output, _ = report.capture_command(
+        "List Linux network interfaces", ["ip", "-j", "link", "show"], timeout=15,
+    )
+    if rc:
+        raise RuntimeError("Не удалось получить список сетевых интерфейсов.")
+    try:
+        links = json.loads(output)
+    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Система вернула некорректный список интерфейсов.") from exc
+
+    addr_rc, addr_output = _probe(["ip", "-j", "-4", "addr", "show"])
+    addresses: dict[str, list[str]] = {}
+    if addr_rc == 0:
         try:
-            for route in json.loads(routes):
-                dev = route.get("dev")
-                if dev and dev != "lo":
-                    candidates.append((int(route.get("metric", 0)), str(dev)))
+            for item in json.loads(addr_output):
+                addresses[item.get("ifname", "")] = [
+                    f"{entry.get('local')}/{entry.get('prefixlen')}"
+                    for entry in item.get("addr_info", [])
+                    if entry.get("family") == "inet"
+                ]
         except (ValueError, TypeError, json.JSONDecodeError):
-            pass
-    candidates.sort()
-    interfaces: set[str] = set()
-    if shutil.which("tshark"):
-        rc, output, _ = report.capture_command("TShark capture interfaces", ["tshark", "-D"], timeout=15)
-        for line in output.splitlines():
+            addresses = {}
+
+    tshark_devices: set[str] = set()
+    rc, tshark_output, _ = report.capture_command(
+        "List TShark capture devices", ["tshark", "-D"], timeout=15,
+    )
+    if rc == 0:
+        for line in tshark_output.splitlines():
             match = re.match(r"^\s*\d+[.)]\s+(\S+)", line)
             if match:
-                interfaces.add(match.group(1))
-    for _, dev in candidates:
-        if not interfaces or dev in interfaces:
-            report.write(f"AUTO SELECTED DEFAULT-ROUTE INTERFACE: {dev}")
-            return dev
-    rc, output = _probe(["ip", "-j", "-4", "addr", "show"])
-    if rc == 0:
+                tshark_devices.add(match.group(1))
+
+    wireless: set[str] = set()
+    iw_rc, iw_output = _probe(["iw", "dev"])
+    if iw_rc == 0:
+        wireless = {
+            match.group(1)
+            for match in re.finditer(r"^\s*Interface\s+(\S+)", iw_output, re.MULTILINE)
+        }
+
+    candidates: list[tuple[str, str, list[str], bool]] = []
+    for item in links:
+        name = str(item.get("ifname", ""))
+        state = str(item.get("operstate", "UNKNOWN")).upper()
+        if not name or name == "lo" or state == "DOWN":
+            continue
+        if tshark_devices and name not in tshark_devices:
+            continue
+        candidates.append((name, state, addresses.get(name, []), name in wireless))
+
+    if not candidates:
+        raise RuntimeError("Нет доступных TShark сетевых интерфейсов для захвата.")
+
+    print("\nДоступные интерфейсы:")
+    for index, (name, state, ips, is_wireless) in enumerate(candidates, start=1):
+        kind = "Wi-Fi" if is_wireless else "проводной/виртуальный"
+        print(
+            f"  {index}. {name} | {state} | {kind} | "
+            f"{', '.join(ips) if ips else 'IPv4 не назначен'}"
+        )
+    choice = prompt_integer("Номер интерфейса для захвата", 1, len(candidates))
+    name, state, ips, is_wireless = candidates[choice - 1]
+    report.write(
+        f"OPERATOR SELECTED INTERFACE: {name}; state={state}; "
+        f"wireless={is_wireless}; ipv4={','.join(ips)}"
+    )
+    return name, is_wireless
+
+
+def select_capture_mode(interface: str, is_wireless: bool) -> bool:
+    """Require an explicit selection of managed or monitor capture."""
+    print("\nРежим захвата:")
+    print("  1. Обычный managed mode")
+    monitor_available = (
+        is_wireless and bool(shutil.which("airmon-ng")) and bool(shutil.which("airodump-ng"))
+    )
+    if monitor_available:
+        print("  2. Wi-Fi monitor mode (обычное Wi-Fi-соединение будет прервано)")
+        return prompt_integer("Выберите режим", 1, 2) == 2
+    if is_wireless:
+        print("Monitor mode недоступен: отсутствуют airmon-ng и/или airodump-ng.")
+    else:
+        print(f"Monitor mode недоступен для {interface}: выбранный интерфейс не Wi-Fi.")
+    prompt_integer("Выберите режим (1 — managed mode)", 1, 1)
+    return False
+
+
+def select_scopes(report: Report, detected_scopes: list[str]) -> list[str]:
+    """Require explicit selection of the local IPv4 subnet(s) to scan."""
+    report.section("SCAN SCOPE SELECTION")
+    if not detected_scopes:
+        print("На выбранном интерфейсе не обнаружено допустимых локальных подсетей.")
+        report.write("No private/link-local scan scopes were detected.")
+        return []
+    print("\nОбнаруженные локальные подсети:")
+    for index, scope in enumerate(detected_scopes, start=1):
+        print(f"  {index}. {scope}")
+    print("  0. Не выполнять активное сканирование")
+    while True:
         try:
-            for item in json.loads(output):
-                dev = item.get("ifname", "")
-                if dev == "lo" or item.get("operstate") == "DOWN":
-                    continue
-                if any(
-                    address.get("scope") == "global" and _local_ip(address.get("local", ""))
-                    for address in item.get("addr_info", [])
-                ):
-                    report.write(f"AUTO SELECTED FALLBACK INTERFACE: {dev}")
-                    return dev
-        except (ValueError, TypeError, json.JSONDecodeError):
-            pass
-    if "any" in interfaces:
-        report.write("No default route found; using TShark interface 'any'.")
-        return "any"
-    raise RuntimeError("Could not auto-detect a suitable network interface.")
+            raw = input("Введите номера подсетей через запятую (или 0): ").strip()
+        except EOFError as exc:
+            raise RuntimeError("Не получен выбор области сканирования.") from exc
+        if not raw:
+            print("Пустой ответ не принимается. Введите номера или 0.")
+            continue
+        if raw == "0":
+            report.write("Operator explicitly selected no active scan scopes.")
+            return []
+        try:
+            numbers = [int(value.strip()) for value in raw.split(",")]
+        except ValueError:
+            print("Используйте номера из списка, разделённые запятыми.")
+            continue
+        if (
+            not numbers
+            or len(set(numbers)) != len(numbers)
+            or any(number < 1 or number > len(detected_scopes) for number in numbers)
+        ):
+            print("Есть повторяющийся или недопустимый номер.")
+            continue
+        chosen = [detected_scopes[number - 1] for number in numbers]
+        report.write("OPERATOR SELECTED SCAN SCOPE(S): " + ", ".join(chosen))
+        return chosen
 
 
 def validate_scope(raw: str) -> str:
@@ -304,26 +407,15 @@ def validate_scope(raw: str) -> str:
     return str(network)
 
 
-def detect_scopes(report: Report, interface: str, explicit_target: str | None = None) -> list[str]:
-    report.section("AUTOMATIC SUBNET DETECTION")
-    if explicit_target:
-        scope = validate_scope(explicit_target)
-        report.write(f"CLI scope: {scope}")
-        return [scope]
-    source_interface = interface
-    if interface == "any":
-        rc, output = _probe(["ip", "-j", "route", "get", "1.1.1.1"])
-        if rc == 0:
-            try:
-                source_interface = json.loads(output)[0].get("dev", interface)
-            except (ValueError, TypeError, IndexError, json.JSONDecodeError):
-                pass
+def detect_scopes(report: Report, interface: str) -> list[str]:
+    """Enumerate safe private/link-local IPv4 scopes on the selected interface."""
+    report.section("LOCAL SUBNET DISCOVERY")
     rc, output, _ = report.capture_command(
-        f"Read IPv4 CIDRs on {source_interface}",
-        ["ip", "-j", "-4", "addr", "show", "dev", source_interface], timeout=10,
+        f"Read IPv4 CIDRs on {interface}",
+        ["ip", "-j", "-4", "addr", "show", "dev", interface], timeout=10,
     )
     if rc:
-        report.write("Subnet auto-detection failed; active checks will not run.")
+        report.write("Subnet discovery failed.")
         return []
     scopes: list[str] = []
     try:
@@ -344,9 +436,9 @@ def detect_scopes(report: Report, interface: str, explicit_target: str | None = 
     except (ValueError, TypeError, json.JSONDecodeError):
         pass
     for scope in scopes:
-        report.write(f"AUTO-DETECTED SUBNET: {scope}")
+        report.write(f"DETECTED PRIVATE/LINK-LOCAL SUBNET: {scope}")
     if not scopes:
-        report.write("No bounded private/link-local subnet detected on the selected interface.")
+        report.write("No bounded private/link-local subnet detected.")
     return scopes
 
 
@@ -387,7 +479,7 @@ def capture_monitor(report: Report, interface: str, seconds: int, pcap: Path) ->
     if not shutil.which("airmon-ng") or not shutil.which("airodump-ng"):
         report.write("Monitor mode unavailable: install aircrack-ng.")
         return 127
-    if not yes_no(f"Переключить {interface} в monitor mode? Wi-Fi временно отключится.", False):
+    if not yes_no(f"Переключить {interface} в monitor mode? Wi-Fi временно отключится."):
         report.write("Monitor mode was declined.")
         return 130
     before = _monitor_interfaces()
@@ -531,8 +623,7 @@ def analyze_capture(report: Report, pcap: Path) -> dict[str, int]:
         ], timeout=1800,
     )
     if yes_no(
-        "Включить подробную построчную расшифровку первых 3000 пакетов? Это может увеличить отчёт и занять время.",
-        default=True,
+        "Включить подробную построчную расшифровку первых 3000 пакетов? Это может увеличить отчёт и занять время."
     ):
         results["Verbose packet dissection"] = report.stream_command(
             "Verbose packet dissection — first 3000 frames",
@@ -941,7 +1032,7 @@ def write_summary(
     report.section("FINAL SUMMARY")
     report.write(f"NETRA {VERSION}")
     report.write(f"Interface: {interface}")
-    report.write("Auto-detected scope(s): " + (", ".join(scopes) if scopes else "none"))
+    report.write("Operator-selected scope(s): " + (", ".join(scopes) if scopes else "none"))
     report.write(f"Hosts discovered: {len(hosts)}")
     report.write(f"Hosts with fast TCP results: {len(records)}")
     total = sum(
@@ -958,38 +1049,38 @@ def write_summary(
     report.write("Finished: " + dt.datetime.now().astimezone().isoformat())
 
 
-def run_field_session(
-    report: Report, output_dir: Path, *,
-    interface_arg: str = "auto", duration_minutes: int = 5,
-    monitor: bool = False, target_arg: str | None = None,
-) -> int:
+def run_field_session(report: Report, output_dir: Path) -> int:
+    """Run NETRA after every operator-configurable session value is entered."""
     pcap = output_dir / "traffic_capture.pcapng"
     report.section("NETRA FIELD SESSION")
     report.write(f"Version: {VERSION}")
     report.write(f"Started: {dt.datetime.now().astimezone().isoformat()}")
     report.write(f"Output directory: {output_dir}")
     report.write("Artifact contract: exactly report.txt + traffic_capture.pcapng.")
-    report.write(f"Capture: {duration_minutes} minute(s); mode={'monitor' if monitor else 'network'}")
 
     missing = package_inventory(report)
     offer_install(report, missing)
     if not shutil.which("tshark"):
         report.write("FATAL: TShark remains unavailable. No capture was started.")
         return 2
-    try:
-        interface = detect_interface(report, interface_arg)
-        scopes = detect_scopes(report, interface, target_arg)
-    except (RuntimeError, ValueError) as exc:
-        report.write(f"FATAL: {exc}")
-        return 2
+
+    interface, is_wireless = select_interface(report)
+    duration_minutes = prompt_integer("Длительность захвата в минутах", 1, 1440)
+    monitor = select_capture_mode(interface, is_wireless)
+    detected_scopes = detect_scopes(report, interface)
+    scopes = select_scopes(report, detected_scopes)
+
+    report.write("SESSION CONFIGURATION — OPERATOR-SELECTED")
+    report.write(f"Interface: {interface}")
+    report.write(f"Capture duration: {duration_minutes} minute(s)")
+    report.write(f"Capture mode: {'monitor' if monitor else 'managed'}")
+    report.write("Selected scan scopes: " + (", ".join(scopes) if scopes else "none"))
     local_diagnostics(report, interface)
 
-    if not yes_no(
-        f"Начать захват на {interface} на {duration_minutes} минут? Это длительная операция.",
-        default=True,
-    ):
+    if not yes_no(f"Начать захват на {interface} на {duration_minutes} минут?"):
         report.write("Capture declined; no PCAPNG was produced.")
         return 0
+
     if monitor:
         capture_rc = capture_monitor(report, interface, duration_minutes * 60, pcap)
     else:
@@ -1000,18 +1091,14 @@ def run_field_session(
 
     analyze_capture(report, pcap)
     report.section("ACTIVE LOCAL NETWORK ASSESSMENT")
-    report.write("Auto-detected scope(s): " + (", ".join(scopes) if scopes else "none"))
-    active = bool(scopes) and bool(shutil.which("nmap")) and yes_no(
-        "Разрешить активную проверку автоматически обнаруженной локальной сети?",
-        default=False,
-    )
+    report.write("Operator-selected scope(s): " + (", ".join(scopes) if scopes else "none"))
     hosts: list[str] = []
     records: list[dict[str, Any]] = []
     if not scopes:
-        report.write("Active checks skipped: subnet auto-detection produced no safe scope.")
+        report.write("Active checks skipped: the operator selected no scan scopes.")
     elif not shutil.which("nmap"):
         report.write("Active checks unavailable: Nmap is not installed.")
-    elif not active:
+    elif not yes_no("Разрешить активную проверку выбранных локальных подсетей?"):
         report.write("Operator declined active checks.")
     else:
         hosts = discover_hosts(report, scopes, interface)
