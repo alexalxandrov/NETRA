@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QStackedWidget, QTableWidget, QTableWidgetItem, QHeaderView,
     QComboBox, QFileDialog, QMessageBox, QLineEdit, QFormLayout, QDockWidget,
-    QGridLayout, QProgressBar, QTabWidget, QDialog, QDialogButtonBox, QSpinBox, QCheckBox,
+    QGridLayout, QProgressBar, QTabWidget, QDialog, QDialogButtonBox, QSpinBox, QCheckBox, QTextEdit,
 )
 
 from netra.core.database import Store
@@ -28,6 +28,7 @@ from netra.core.packet import TsharkStreamParser, classify_packet, parse_tshark_
 from netra.core.nmap import parse_nmap_xml
 from netra.core.wifi import parse_nmcli_wifi
 from netra.core.targets import validate_target
+from netra.core.discovery import detect_interface_networks
 from netra.ui.terminal import TerminalPane
 
 
@@ -48,8 +49,11 @@ QPushButton#nav { text-align:left; background:transparent; border:0; padding:10p
 QPushButton#nav:checked { background:#19334a; color:#8be0e0; border-left:3px solid #24b7b0; }
 QPushButton#subtle { background:transparent; border:0; color:#91a5bc; padding:4px 8px; }
 QLineEdit, QComboBox { background:#0b1521; border:1px solid #2a3b50; border-radius:6px; padding:8px; color:#e4edf7; }
-QTableWidget { background:#0d1723; alternate-background-color:#101e2c; gridline-color:#1e3044; border:1px solid #203147; border-radius:7px; }
-QHeaderView::section { background:#142337; color:#93a9c1; padding:8px; border:0; border-bottom:1px solid #2b4058; }
+QTableWidget { background:#0d1723; alternate-background-color:#101e2c; gridline-color:#1e3044; border:1px solid #203147; border-radius:7px; selection-background-color:#24516d; selection-color:#ffffff; outline:0; }
+QTableWidget::item { padding:5px 7px; border-bottom:1px solid #172638; }
+QTableWidget::item:hover { background:#1a3044; }
+QHeaderView::section { background:#142337; color:#93a9c1; padding:10px 8px; border:0; border-bottom:1px solid #2b4058; font-weight:700; }
+QTableCornerButton::section { background:#142337; border:0; }
 QProgressBar { background:#142337; border:0; border-radius:4px; height:7px; text-align:center; }
 QProgressBar::chunk { background:#23aaa5; border-radius:4px; }
 QTextEdit#terminal { background:#080d14; color:#d5deea; border:1px solid #1b2a3a; border-radius:7px; font-family:'JetBrains Mono','DejaVu Sans Mono',monospace; font-size:12px; }
@@ -74,8 +78,10 @@ QPushButton#danger { background:#f7e4e7; color:#922f40; border-color:#e2b8c0; }
 QPushButton#nav { text-align:left; background:transparent; border:0; padding:10px 12px; color:#435c74; }
 QPushButton#nav:checked { background:#d4e6ef; color:#075f68; border-left:3px solid #078a8c; }
 QLineEdit, QComboBox { background:white; border:1px solid #c6d3df; border-radius:6px; padding:8px; color:#172638; }
-QTableWidget { background:white; alternate-background-color:#f4f7fa; gridline-color:#dce4eb; border:1px solid #d4dee8; border-radius:7px; }
-QHeaderView::section { background:#e8eef4; color:#526a81; padding:8px; border:0; }
+QTableWidget { background:white; alternate-background-color:#f4f7fa; gridline-color:#dce4eb; border:1px solid #d4dee8; border-radius:7px; selection-background-color:#c9e2ef; selection-color:#102b40; outline:0; }
+QTableWidget::item { padding:5px 7px; border-bottom:1px solid #e7edf2; }
+QTableWidget::item:hover { background:#e9f2f8; }
+QHeaderView::section { background:#e8eef4; color:#526a81; padding:10px 8px; border:0; font-weight:700; }
 QTextEdit#terminal { background:#101722; color:#d5deea; border:1px solid #26384b; border-radius:7px; font-family:monospace; }
 QStatusBar { background:#e7edf3; color:#61758a; }
 """
@@ -296,9 +302,12 @@ class MainWindow(QMainWindow):
             self.target_input.setPlaceholderText(self.t("target") + "  ·  192.168.1.0/24")
             discover_btn = QPushButton(self.t("discover"))
             discover_btn.clicked.connect(lambda: self._active_scan(self.target_input.text(), service=False))
+            self.subnet_scan_button = QPushButton(self.t("scan_local_subnet"))
+            self.subnet_scan_button.clicked.connect(self._discover_selected_subnet)
             scan_row.addWidget(QLabel(self.t("active_scan")))
             scan_row.addWidget(self.target_input, 1)
             scan_row.addWidget(discover_btn)
+            scan_row.addWidget(self.subnet_scan_button)
             self.scan_progress = QProgressBar()
             self.scan_progress.setRange(0, 100)
             self.scan_progress.setValue(0)
@@ -309,12 +318,29 @@ class MainWindow(QMainWindow):
             layout.addWidget(self._table([self.t("time"), self.t("source"), self.t("destination"),
                                           self.t("protocol_col"), self.t("length"), self.t("info")]), 1)
             self.capture_table = layout.itemAt(1).widget()
+            self.capture_table.cellClicked.connect(
+                lambda row, column: self._show_packet_details(self.capture_table, row)
+            )
         elif key == "packets":
             packet_legend = QLabel(self.t("packet_highlight_legend"))
             packet_legend.setObjectName("muted")
             layout.addWidget(packet_legend)
+            filters = QHBoxLayout()
+            self.packet_search = QLineEdit()
+            self.packet_search.setPlaceholderText(self.t("filter_packets"))
+            self.packet_search.textChanged.connect(self._filter_packet_rows)
+            self.packet_category_filter = QComboBox()
+            self.packet_category_filter.addItem(self.t("all_categories"), "all")
+            for category in ("critical", "warning", "plaintext", "arp", "dns", "dhcp", "tls",
+                             "http", "icmp", "discovery", "services", "secure", "transport", "normal"):
+                self.packet_category_filter.addItem(category.upper(), category)
+            self.packet_category_filter.currentIndexChanged.connect(self._filter_packet_rows)
+            filters.addWidget(self.packet_search, 1)
+            filters.addWidget(self.packet_category_filter)
+            layout.addLayout(filters)
             self.packet_table = self._table(["#", self.t("time"), self.t("source"), self.t("destination"),
                                              self.t("protocol_col"), self.t("length"), self.t("info")])
+            self.packet_table.cellClicked.connect(lambda row, column: self._show_packet_details(self.packet_table, row))
             layout.addWidget(self.packet_table, 1)
         elif key in ("networks", "devices", "services", "sessions"):
             if key == "sessions":
@@ -337,9 +363,13 @@ class MainWindow(QMainWindow):
             setattr(self, key + "_table", table)
             layout.addWidget(table, 1)
             if key == "devices":
+                table.cellClicked.connect(lambda row, column: self._show_device_details(row))
                 btn = QPushButton(self.t("deep_scan"))
+                btn.setObjectName("primary")
                 btn.clicked.connect(self._scan_selected_device)
                 layout.addWidget(btn)
+            elif key == "networks":
+                table.cellClicked.connect(lambda row, column: self._show_network_details(row))
         elif key == "forensics":
             card = QFrame()
             card.setObjectName("card")
@@ -423,6 +453,11 @@ class MainWindow(QMainWindow):
         table.setAlternatingRowColors(True)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setMouseTracking(True)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(31)
         table.setSortingEnabled(True)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         table.horizontalHeader().setStretchLastSection(True)
@@ -730,6 +765,88 @@ class MainWindow(QMainWindow):
         if not self.metrics_refresh_timer.isActive():
             self.metrics_refresh_timer.start()
 
+    def _filter_packet_rows(self, *_):
+        table = getattr(self, "packet_table", None)
+        if table is None:
+            return
+        query = self.packet_search.text().strip().casefold()
+        category = self.packet_category_filter.currentData()
+        for index in range(table.rowCount()):
+            values = " ".join(table.item(index, col).text()
+                              for col in range(table.columnCount()) if table.item(index, col)).casefold()
+            first = table.item(index, 0)
+            record = first.data(Qt.ItemDataRole.UserRole) if first else {}
+            row_category = classify_packet(record) if isinstance(record, dict) else "normal"
+            table.setRowHidden(index, (bool(query) and query not in values) or
+                               (category != "all" and category != row_category))
+
+    def _show_details_dialog(self, title, details):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(760, 560)
+        layout = QVBoxLayout(dialog)
+        view = QTextEdit()
+        view.setReadOnly(True)
+        view.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        view.setPlainText(details)
+        layout.addWidget(view, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+    def _show_packet_details(self, table, row_index):
+        first = table.item(row_index, 0)
+        record = first.data(Qt.ItemDataRole.UserRole) if first else None
+        if not isinstance(record, dict):
+            return
+        details = [
+            f"Frame: {record.get('number', '')}", f"Timestamp (UTC): {record.get('time', '')}",
+            f"Source: {record.get('src', '')}  {record.get('src_mac', '')}",
+            f"Destination: {record.get('dst', '')}  {record.get('dst_mac', '')}",
+            f"Protocol: {record.get('protocol', '')}",
+            f"Protocol stack: {record.get('protocol_stack', '')}",
+            f"Ports: {record.get('src_port', '')} → {record.get('dst_port', '')}",
+            f"Length: {record.get('length', '')} bytes", f"Triage: {classify_packet(record)}",
+            "", "DECODED SUMMARY", record.get("info", ""),
+            "", f"Capture source: {record.get('source_file', '') or 'Live capture'}",
+        ]
+        self._show_details_dialog(f"Packet #{record.get('number') or row_index + 1}", "\n".join(details))
+
+    def _show_device_details(self, row_index):
+        if row_index < 0:
+            return
+        item = self.devices_table.item(row_index, 0)
+        if item is None:
+            return
+        address = item.text()
+        record = next((dict(x) for x in self.store.devices() if x["address"] == address), None)
+        if not record:
+            return
+        related = [x for x in self.store.services(2000) if x["address"] == address]
+        details = [
+            f"IP address: {record.get('address') or ''}", f"MAC address: {record.get('mac') or 'Not observed'}",
+            f"Hostname: {record.get('hostname') or 'Unknown'}", f"Vendor: {record.get('vendor') or 'Unknown'}",
+            f"OS estimate: {record.get('os_guess') or 'Unknown'}",
+            f"Observation source: {record.get('source') or 'Unknown'}",
+            f"First seen: {record.get('first_seen') or ''}", f"Last seen: {record.get('last_seen') or ''}",
+            "", f"DISCOVERED SERVICES ({len(related)})",
+        ]
+        details.extend(f"{x['protocol']}/{x['port']}  {x['state']}  {x['name'] or ''}  {x['product'] or ''} {x['version'] or ''}" for x in related)
+        self._show_details_dialog(f"Device · {address}", "\n".join(details))
+
+    def _show_network_details(self, row_index):
+        if row_index < 0:
+            return
+        item = self.networks_table.item(row_index, 2)
+        if item is None:
+            return
+        bssid = item.text()
+        record = next((dict(x) for x in self.store.networks(1000) if x["bssid"] == bssid), None)
+        if record:
+            self._show_details_dialog(f"Wireless network · {bssid}",
+                                      "\n".join(f"{key}: {value}" for key, value in record.items()))
+
     def _packet_table_item(self, value, row):
         item = QTableWidgetItem(str(value))
         category = classify_packet(row)
@@ -742,6 +859,11 @@ class MainWindow(QMainWindow):
             "tls": ("#254936", "#eaffef", "#dcf2e2", "#1e412d", "TLS/SSL encrypted-session traffic"),
             "http": ("#5a4327", "#fff3df", "#ffebcf", "#513819", "HTTP/QUIC web traffic"),
             "icmp": ("#344a70", "#eef3ff", "#e3ebff", "#293d63", "ICMP diagnostic/control traffic"),
+            "plaintext": ("#713b27", "#fff0e6", "#ffe0d2", "#65301f", "Clear-text protocol or service; inspect exposure"),
+            "discovery": ("#38566b", "#edf8ff", "#dceefa", "#29475b", "Local service discovery traffic"),
+            "services": ("#59436e", "#f8edff", "#eee0fa", "#49365e", "Remote service or administration traffic"),
+            "secure": ("#245447", "#eafff5", "#d8f2e8", "#1d463a", "SSH or encrypted remote administration traffic"),
+            "transport": ("#354456", "#edf3f9", "#e0e8f0", "#293849", "TCP/UDP transport without deeper dissection"),
         }
         if category in palettes:
             dark = self.settings.value("theme", "dark") != "light"
@@ -762,6 +884,7 @@ class MainWindow(QMainWindow):
             table = getattr(self, table_name, None)
             if table is None:
                 continue
+            sorting_was_enabled = table.isSortingEnabled()
             table.setSortingEnabled(False)
             table.setUpdatesEnabled(False)
             try:
@@ -778,12 +901,16 @@ class MainWindow(QMainWindow):
                         values = values[1:]
                     for column, value in enumerate(values[:table.columnCount()]):
                         table.setItem(index, column, self._packet_table_item(value, row))
+                    if table.columnCount() and table.item(index, 0):
+                        table.item(index, 0).setData(Qt.ItemDataRole.UserRole, row)
                 overflow = max(0, table.rowCount() - 1000)
                 for _ in range(overflow):
                     table.removeRow(0)
             finally:
+                table.setSortingEnabled(sorting_was_enabled)
                 table.setUpdatesEnabled(True)
                 table.viewport().update()
+        self._filter_packet_rows()
         if not self.pending_packet_rows:
             self.packet_ui_timer.stop()
 
@@ -849,8 +976,8 @@ class MainWindow(QMainWindow):
         self.wifi_buffer = ""
         args = ["-t", "--escape", "yes", "-f",
                 "IN-USE,SSID,BSSID,CHAN,FREQ,SIGNAL,SECURITY",
-                "dev", "wifi", "list", "--rescan", "no"]
-        self._log("[WIFI] Reading NetworkManager cache only · active rescan disabled", "info")
+                "dev", "wifi", "list", "--rescan", "yes"]
+        self._log("[WIFI] Requesting a normal NetworkManager scan of nearby access points", "info")
         self._run_command("nmcli", args, "wifi")
 
     def _load_services(self):
@@ -1002,6 +1129,31 @@ class MainWindow(QMainWindow):
             records=sum(counts.values()), captures=deleted_captures, exports=deleted_exports
         ), "warning")
 
+    def _discover_selected_subnet(self):
+        interface = self.interface_combo.currentText().strip()
+        if not interface:
+            QMessageBox.warning(self, "NETRA", self.t("no_interface"))
+            return
+        try:
+            networks = detect_interface_networks(interface)
+        except (RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "NETRA", str(exc))
+            return
+        if not networks:
+            QMessageBox.information(self, "NETRA", self.t("no_local_subnet"))
+            return
+        if len(networks) == 1:
+            target = networks[0]
+        else:
+            from PySide6.QtWidgets import QInputDialog
+            target, accepted = QInputDialog.getItem(
+                self, "NETRA", self.t("select_subnet"), networks, 0, False
+            )
+            if not accepted:
+                return
+        self.target_input.setText(target)
+        self._active_scan(target, service=False)
+
     def _scan_selected_device(self):
         row = self.devices_table.currentRow()
         if row < 0:
@@ -1029,7 +1181,9 @@ class MainWindow(QMainWindow):
         if service:
             args.extend(["-sV", "--top-ports", "100"])
         else:
-            args.append("-sn")
+            # Host discovery only, with several standard probes to handle networks
+            # that suppress ICMP echo. This is not a port scan.
+            args.extend(["-sn", "-PE", "-PS22,80,443,445", "-PA80,443", "-PU53,161"])
         args.append(target)
         self.scan_progress.setValue(0)
         self.scan_progress.setVisible(True)

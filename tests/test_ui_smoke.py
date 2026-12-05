@@ -21,6 +21,9 @@ def test_main_window_builds_with_read_only_console(tmp_path, monkeypatch):
     assert window.services_table.columnCount() == 7
     assert window.networks_table.columnCount() == 9
     assert window.passive_discovery_check.isChecked()
+    assert window.packet_search.placeholderText()
+    assert window.packet_category_filter.count() >= 10
+    assert window.subnet_scan_button.text()
     assert window._capture_args("lo", tmp_path / "sample.pcapng").count("arp.src.proto_ipv4") == 1
     capture_args = window._capture_args("lo", tmp_path / "sample.pcapng")
     assert "-b" in capture_args and "files:10" in capture_args and "-w" in capture_args
