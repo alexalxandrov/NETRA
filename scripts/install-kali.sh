@@ -25,9 +25,10 @@ sudo apt-get install -y python3 python3-setuptools python3-wheel tshark wireshar
 # Kali/Debian repositories are selected; unavailable package names are skipped.
 if [[ "${NETRA_INSTALL_EXTENDED_TOOLS:-0}" == "1" ]]; then
   extended_packages=(
-    arp-scan netdiscover fping traceroute mtr-tiny dnsutils whois ethtool lsof
-    lynis chkrootkit rkhunter whatweb wafw00f sslscan exploitdb smbclient
-    nfs-common rpcbind ldap-utils snmp clamav yara
+    arp-scan netdiscover fping iputils-arping traceroute mtr-tiny dnsutils whois ethtool lsof
+    lynis chkrootkit rkhunter whatweb wafw00f sslscan testssl.sh sslyze exploitdb
+    smbclient nfs-common rpcbind ldap-utils snmp clamav yara iperf3 netcat-openbsd
+    socat enum4linux-ng
   )
   available_packages=()
   for package in "${extended_packages[@]}"; do
