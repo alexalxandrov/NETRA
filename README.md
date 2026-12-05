@@ -7,6 +7,7 @@
 - PySide6 desktop UI with Russian and English navigation, dark/light themes, settings and an output-only process console.
 - Passive live packet observation through TShark on an explicitly selected interface.
 - Original PCAPNG capture and decoded field output are produced by one TShark process, avoiding duplicate capture of the interface.
+- Configurable PCAPNG ring buffer (default: 10 × 100 MB) prevents unlimited disk growth; oldest files are rotated out when full.
 - Offline PCAP/PCAPNG import without modifying source files.
 - Chunk-safe TShark output parsing, IPv4/IPv6/Ethernet endpoints, TCP/UDP ports and UTC packet timestamps.
 - SQLite packet archive with batched writes, device memory and aggregated directional sessions.
