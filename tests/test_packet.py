@@ -73,5 +73,5 @@ def test_parser_still_accepts_legacy_15_column_rows():
 def test_parse_tshark_interface_list_with_optional_descriptions():
     from netra.core.packet import parse_tshark_interfaces
     assert parse_tshark_interfaces(
-        "1. wlan0\\n2. any\\n3. lo (Loopback)\\n4) wwan0\\n"
+        "1. wlan0\n2. any\n3. lo (Loopback)\n4) wwan0\n"
     ) == ["wlan0", "any", "lo", "wwan0"]
