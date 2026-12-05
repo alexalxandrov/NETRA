@@ -38,3 +38,32 @@ def test_logged_command_captures_stdout_stderr_and_metadata(tmp_path):
     assert metadata["duration_seconds"] >= 0
     assert metadata["label"] == "unit-test"
     assert (tmp_path / "tool_debug.jsonl").exists()
+
+def test_execution_matrix_distinguishes_executed_manual_and_missing_tools(tmp_path):
+    import json
+    from netra.core.toolbox import write_tool_execution_matrix
+
+    inventory = {
+        "tools": [
+            {"name": "nmap", "category": "Network", "policy": "approved",
+             "status": "AVAILABLE", "path": "/usr/bin/nmap"},
+            {"name": "hydra", "category": "Credentials", "policy": "manual-only",
+             "status": "AVAILABLE", "path": "/usr/bin/hydra"},
+            {"name": "missing-tool", "category": "Other", "policy": "automatic",
+             "status": "MISSING", "path": ""},
+        ]
+    }
+    (tmp_path / "tool_inventory.json").write_text(json.dumps(inventory))
+    (tmp_path / "tool_debug.jsonl").write_text(
+        json.dumps({"label": "nmap_scan", "command": ["nmap", "-sn", "192.168.1.0/24"]}) + "\n"
+    )
+
+    counts = write_tool_execution_matrix(tmp_path)
+    report = (tmp_path / "tool_execution_matrix.txt").read_text()
+
+    assert counts["EXECUTED"] == 1
+    assert counts["MANUAL_ONLY"] == 1
+    assert counts["MISSING"] == 1
+    assert "nmap" in report and "EXECUTED" in report
+    assert "hydra" in report and "MANUAL_ONLY" in report
+    assert "missing-tool" in report and "MISSING" in report
