@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -114,10 +116,17 @@ class Store:
             dp = row.get("dst_port") if row.get("dst_port") is not None else -1
             packets.append((stamp, row.get("number"), src, dst, protocol, length,
                             row.get("info", ""), row.get("source_file", ""), sp, dp))
-            for address, mac in ((src, row.get("src_mac", "")), (dst, row.get("dst_mac", ""))):
-                if address:
-                    old = devices.get(address, "")
-                    devices[address] = mac or old
+            for address in (src, dst):
+                if not address:
+                    continue
+                try:
+                    ipaddress.ip_address(address)
+                except ValueError:
+                    # Ethernet MACs are not separate IP inventory entries.
+                    continue
+                # The Ethernet next hop can be the gateway, not the IP endpoint.
+                # Learn IP/MAC pairs only from explicit ARP observations below.
+                devices.setdefault(address, "")
             if src and dst:
                 key = (src, dst, protocol, sp, dp)
                 state = sessions.setdefault(key, [stamp, stamp, 0, 0])
@@ -143,6 +152,54 @@ class Store:
                 packets=sessions.packets+excluded.packets,
                 bytes=sessions.bytes+excluded.bytes""",
                 [(key[0], key[1], key[2], key[3], key[4], *state) for key, state in sessions.items()])
+
+    def observe_arp_devices(self, rows: list[dict]) -> int:
+        """Learn IPv4/MAC pairs passively from captured ARP packets only."""
+        observations = {}
+        for row in rows:
+            for ip_key, mac_key in (("arp_src_ip", "arp_src_mac"),
+                                    ("arp_dst_ip", "arp_dst_mac")):
+                ip_text = str(row.get(ip_key) or "").strip()
+                mac_text = str(row.get(mac_key) or "").strip().lower()
+                if not ip_text or not re.fullmatch(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}", mac_text):
+                    continue
+                try:
+                    address = ipaddress.ip_address(ip_text)
+                except ValueError:
+                    continue
+                if address.version != 4 or address.is_unspecified or address.is_multicast or address.is_loopback:
+                    continue
+                first_octet = int(mac_text.split(":", 1)[0], 16)
+                if first_octet & 1 or mac_text == "00:00:00:00:00:00":
+                    continue
+                observations[str(address)] = mac_text
+        if not observations:
+            return 0
+
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            placeholders = ",".join("?" for _ in observations)
+            existing = {
+                row["address"]: row["mac"]
+                for row in db.execute(
+                    f"SELECT address,mac FROM devices WHERE address IN ({placeholders})",
+                    tuple(observations),
+                )
+            }
+            newly_identified = sum(
+                1 for address, mac in observations.items()
+                if address not in existing or (existing[address] or "").lower() != mac
+            )
+            db.executemany(
+                """INSERT INTO devices(address,mac,first_seen,last_seen,source)
+                   VALUES(?,?,?,?,'passive-arp')
+                   ON CONFLICT(address) DO UPDATE SET
+                   mac=excluded.mac,last_seen=excluded.last_seen,
+                   source=CASE WHEN devices.source LIKE '%nmap%' THEN devices.source
+                               ELSE 'passive-arp' END""",
+                [(address, mac, now, now) for address, mac in observations.items()],
+            )
+        return newly_identified
 
     def device(self, address: str, mac: str = "", source: str = "passive"):
         if not address:
@@ -251,6 +308,45 @@ class Store:
     def events(self, limit: int = 100):
         with self.connect() as db:
             return db.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    def _clear_table(self, table: str) -> int:
+        allowed = {"events", "devices", "packets", "sessions", "services", "scan_runs", "networks"}
+        if table not in allowed:
+            raise ValueError("Unsupported NETRA table")
+        with self.connect() as db:
+            cursor = db.execute(f"DELETE FROM {table}")
+            return max(cursor.rowcount, 0)
+
+    def clear_events(self) -> int:
+        return self._clear_table("events")
+
+    def clear_packets(self) -> int:
+        return self._clear_table("packets")
+
+    def clear_devices(self) -> int:
+        return self._clear_table("devices")
+
+    def clear_networks(self) -> int:
+        return self._clear_table("networks")
+
+    def clear_services(self) -> int:
+        return self._clear_table("services")
+
+    def clear_sessions(self) -> int:
+        return self._clear_table("sessions")
+
+    def clear_scan_runs(self) -> int:
+        return self._clear_table("scan_runs")
+
+    def clear_all(self) -> dict[str, int]:
+        """Delete all NETRA database records atomically."""
+        tables = ("events", "devices", "packets", "sessions", "services", "scan_runs", "networks")
+        counts = {}
+        with self.connect() as db:
+            for table in tables:
+                counts[table] = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                db.execute(f"DELETE FROM {table}")
+        return counts
 
     def checkpoint(self):
         with self.connect() as db:
