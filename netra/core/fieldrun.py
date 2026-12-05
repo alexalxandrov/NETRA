@@ -805,6 +805,12 @@ def safe_nse(report: Report, records: list[dict[str, Any]]) -> None:
     if not hosts or not ports:
         report.write("Nmap safe NSE skipped: no open TCP ports.")
         return
+    if not yes_no(
+        f"Запустить Nmap safe NSE на {len(hosts)} хостах и {len(ports)} портах? Команда может быть долгой.",
+        default=False,
+    ):
+        report.write("Nmap safe NSE declined.")
+        return
     report.command_stream(
         "Nmap safe-category service posture scripts",
         ["nmap", "-n", "-sV", "-T4", "--max-retries", "1",
@@ -813,9 +819,11 @@ def safe_nse(report: Report, records: list[dict[str, Any]]) -> None:
     )
 
 
-def extended_scans(report: Report, hosts: list[str]) -> None:
+def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
+    """Optional long-running full TCP and UDP sweeps; always after Metasploit."""
     if not hosts:
-        return
+        return []
+    extended: list[dict[str, Any]] = []
     if yes_no(
         f"Запустить полный TCP sweep портов 1–65535 для {len(hosts)} узлов? Это долгая команда.",
         False,
@@ -825,10 +833,13 @@ def extended_scans(report: Report, hosts: list[str]) -> None:
             "-T4", "--max-retries", "1", "--max-rate", "1000",
             "--host-timeout", "5m", "-oX", "-", *hosts,
         ]
-        report.capture_command(
+        rc, xml, _ = report.capture_command(
             "Nmap full TCP sweep — ports 1-65535", command,
             timeout=max(1800, 420 * len(hosts)),
         )
+        full_records = parse_nmap_xml(xml)
+        extended.extend(full_records)
+        report.write(f"Full TCP scan exit={rc}; hosts with XML={len(full_records)}")
     if yes_no(
         f"Запустить UDP inventory top 50 для {len(hosts)} узлов? UDP может сканироваться долго.",
         False,
@@ -837,9 +848,13 @@ def extended_scans(report: Report, hosts: list[str]) -> None:
             "nmap", "-n", "-sU", "--top-ports", "50", "-sV", "--version-light",
             "-T4", "--max-retries", "1", "--host-timeout", "5m", "-oX", "-", *hosts,
         ]
-        report.capture_command(
+        rc, xml, _ = report.capture_command(
             "Nmap UDP top-50 scan", command, timeout=max(1800, 600 * len(hosts)),
         )
+        udp_records = parse_nmap_xml(xml)
+        extended.extend(udp_records)
+        report.write(f"UDP scan exit={rc}; hosts with XML={len(udp_records)}")
+    return extended
 
 
 def nikto_checks(report: Report, records: list[dict[str, Any]]) -> None:
@@ -984,7 +999,10 @@ def run_field_session(
         supplemental_services(report, records)
         nikto_checks(report, records)
         local_audit(report)
-        extended_scans(report, hosts)
+        extended_records = extended_scans(report, hosts)
+        if extended_records:
+            potential_entry_points(report, extended_records)
+            safe_nse(report, extended_records)
 
     write_summary(report, interface, scopes, hosts, records, pcap)
     return 0
