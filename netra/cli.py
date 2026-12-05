@@ -49,7 +49,7 @@ def prompt_output_root() -> Path:
             continue
         path = Path(raw).expanduser()
         if not path.is_absolute():
-            print("Укажите абсолютный путь, например /home/user/NETRA_Results.")
+            print("Укажите абсолютный путь к каталогу результатов.")
             continue
         if path.exists() and not path.is_dir():
             print("Указанный путь существует, но не является каталогом.")
