@@ -41,6 +41,7 @@ Files include:
 - `debug_environment.txt/.json` — OS, Python, interface and diagnostic summary.
 - `debug_*.txt` — local network, routes, neighbours, sockets, wireless, radio and resolver snapshots.
 - `tool_debug.jsonl` — machine-readable command, start/end time, duration, exit code, stdout/stderr filenames and errors for every adapter command.
+- `tool_execution_matrix.txt` — final status of every catalogue item: executed, missing, not applicable/not approved, or manual-only.
 - `<tool>.debug.txt` and `<tool>.stderr.txt` — per-command execution metadata and separate stderr.
 - `terminal.log` — complete interactive terminal transcript.
 - `capture_process.txt`, `airmon_*.txt`, `airodump_process.txt` — capture and monitor-mode process logs.
@@ -48,6 +49,9 @@ Files include:
 - `protocol_hierarchy.txt`, `tcp_conversations.txt`, `udp_conversations.txt`, `ip_endpoints.txt`, `expert_diagnostics.txt`, `packet_dissection.txt`, `packets_index.txt` — offline traffic analysis.
 - `nmap_*.txt`, `hosts_up.txt`, `potential_entry_points.txt`, `nmap_safe_nse.txt` — network assessment.
 - `searchsploit_*.txt` — local exploit-reference matches for detected product/version strings; references only, never executed.
+- `fping_alive_hosts.txt`, `arp_scan_local_scope.txt` — alternate discovery passes inside the already confirmed local IPv4 range, if approved and installed.
+- `rpcinfo_*.txt`, `showmount_*.txt`, `smbclient_*.txt` — metadata queries only for corresponding services already found by Nmap, after confirmation.
+- `capinfos_capture.txt`, `tcpdump_capture_headers.txt` — independent offline inspection of the saved PCAPNG.
 - `sslscan_*.txt` / `testssl_*.txt`, `whatweb_*.txt`, `wafw00f_*.txt` — supplemental TLS and web fingerprints, only after confirmation.
 - `host_audit_*.txt` — local Lynis/rootkit indicator reports, only after confirmation.
 - `summary.txt` — final report and artifact inventory.
