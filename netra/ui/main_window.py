@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from netra.core.database import Store
 from netra.core.i18n import tr
-from netra.core.packet import TsharkStreamParser, classify_packet
+from netra.core.packet import TsharkStreamParser, classify_packet, parse_tshark_interfaces
 from netra.core.nmap import parse_nmap_xml
 from netra.core.wifi import parse_nmcli_wifi
 from netra.core.targets import validate_target
@@ -556,12 +556,9 @@ class MainWindow(QMainWindow):
     def _process_output(self, proc, mode, is_error):
         raw = bytes(proc.readAllStandardError() if is_error else proc.readAllStandardOutput()).decode(errors="replace")
         if mode == "interfaces":
-            for line in raw.splitlines():
-                match = re.match(r"^\s*\d+[.)]\s+(\S+)", line)
-                if match:
-                    value = match.group(1)
-                    if value and self.interface_combo.findText(value) < 0:
-                        self.interface_combo.addItem(value)
+            for value in parse_tshark_interfaces(raw):
+                if value and self.interface_combo.findText(value) < 0:
+                    self.interface_combo.addItem(value)
         elif mode == "wifi":
             if not is_error:
                 self.wifi_buffer += raw
