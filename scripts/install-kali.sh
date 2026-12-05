@@ -25,6 +25,13 @@ if [[ "${NETRA_INSTALL_METASPLOIT:-0}" == "1" ]]; then
   sudo apt-get install -y metasploit-framework
 fi
 
+# Remove the legacy desktop launcher/icon created by older graphical NETRA builds.
+rm -f "$HOME/.local/share/applications/netra.desktop"
+rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/netra.svg"
+rmdir --ignore-fail-on-non-empty "$HOME/.local/share/icons/hicolor/scalable/apps" \
+  "$HOME/.local/share/icons/hicolor/scalable" "$HOME/.local/share/icons/hicolor" \
+  "$HOME/.local/share/icons" 2>/dev/null || true
+
 install -d "$HOME/.local/bin"
 cat > "$HOME/.local/bin/netra" <<EOF
 #!/bin/sh
