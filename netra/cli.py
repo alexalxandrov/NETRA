@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import datetime as dt
 import shutil
 import sys
@@ -41,25 +40,19 @@ def banner() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="netra",
-        description="NETRA — automated local network observation and assessment",
-    )
-    parser.add_argument("--version", action="version", version=VERSION)
-    parser.add_argument("--output-dir", type=Path, default=None)
-    parser.add_argument("--interface", default="auto", help="interface name; default: auto")
-    parser.add_argument("--duration-minutes", type=int, default=5)
-    parser.add_argument("--target", default=None, help="optional private/link-local IPv4 CIDR override")
-    parser.add_argument("--monitor", action="store_true", help="use passive Wi-Fi monitor mode")
-    args = parser.parse_args(argv)
-
-    if args.duration_minutes < 1 or args.duration_minutes > 1440:
-        parser.error("--duration-minutes must be between 1 and 1440")
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments:
+        print(
+            "NETRA не принимает аргументы командной строки. Запустите: netra",
+            file=sys.stderr,
+        )
+        return 2
     if not sys.stdin.isatty():
-        parser.error("NETRA requires an interactive terminal (TTY).")
+        print("NETRA requires an interactive terminal (TTY).", file=sys.stderr)
+        return 2
 
     banner()
-    run_dir = create_run_dir(args.output_dir)
+    run_dir = create_run_dir()
     report_path = run_dir / "report.txt"
     report = Report(report_path)
     print(f"\033[96m[SESSION]\033[0m {run_dir}")
@@ -70,10 +63,10 @@ def main(argv: list[str] | None = None) -> int:
         result = run_field_session(
             report,
             run_dir,
-            interface_arg=args.interface,
-            duration_minutes=args.duration_minutes,
-            monitor=args.monitor,
-            target_arg=args.target,
+            interface_arg="auto",
+            duration_minutes=5,
+            monitor=False,
+            target_arg=None,
         )
     except KeyboardInterrupt:
         report.write("INTERRUPTED BY OPERATOR (Ctrl+C).")
