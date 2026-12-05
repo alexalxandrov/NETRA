@@ -89,7 +89,7 @@ TOOL_CATALOG: tuple[tuple[str, str, str, str], ...] = (
     ("clamscan", "Host Audit", "manual-only", "Antivirus scan; requires explicit filesystem target"),
     ("yara", "Host Audit", "manual-only", "Rule-based file scanning; requires reviewed rules"),
     ("searchsploit", "Vulnerability Reference", "automatic", "Offline product/version reference search"),
-    ("msfconsole", "Vulnerability Framework", "manual-only", "Framework console; NETRA only uses its existing version scanners"),
+    ("msfconsole", "Vulnerability Framework", "approved", "NETRA-only auxiliary version identification; other modules are never auto-run"),
     ("hydra", "Credentials", "manual-only", "Credential attack utility; not auto-run"),
     ("medusa", "Credentials", "manual-only", "Credential attack utility; not auto-run"),
     ("john", "Credentials", "manual-only", "Offline password audit; requires approved hashes"),
