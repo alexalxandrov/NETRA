@@ -1,4 +1,5 @@
 import json
+import sys
 import pytest
 
 from netra.cli import create_run_dir, main, prompt_output_root
@@ -223,3 +224,64 @@ def test_prompt_output_root_rejects_blank_and_relative_path(tmp_path, monkeypatc
     selected = prompt_output_root()
     assert selected == tmp_path / "chosen"
     assert selected.is_dir()
+
+
+def test_stream_command_mirrors_tool_output_to_terminal_and_report(tmp_path, capsys):
+    report = Report(tmp_path / "report.txt")
+    command = [
+        sys.executable, "-c",
+        "import sys; print('TOOL_STDOUT_MARKER'); print('TOOL_STDERR_MARKER', file=sys.stderr)",
+    ]
+
+    result = report.stream_command("Live output test", command, timeout=10)
+    report.close()
+
+    terminal = capsys.readouterr().out
+    saved = (tmp_path / "report.txt").read_text()
+    assert result == 0
+    assert "TOOL_STDOUT_MARKER" in terminal
+    assert "TOOL_STDERR_MARKER" in terminal
+    assert "TOOL_STDOUT_MARKER" in saved
+    assert "TOOL_STDERR_MARKER" in saved
+
+
+def test_capture_command_mirrors_human_stdout_and_stderr(tmp_path, capsys):
+    report = Report(tmp_path / "report.txt")
+    command = [
+        sys.executable, "-c",
+        "import sys; print('CAPTURE_STDOUT_MARKER'); print('CAPTURE_STDERR_MARKER', file=sys.stderr)",
+    ]
+
+    result, stdout, stderr = report.capture_command("Capture output test", command, timeout=10)
+    report.close()
+
+    terminal = capsys.readouterr().out
+    saved = (tmp_path / "report.txt").read_text()
+    assert result == 0
+    assert "CAPTURE_STDOUT_MARKER" in terminal
+    assert "CAPTURE_STDERR_MARKER" in terminal
+    assert "CAPTURE_STDOUT_MARKER" in stdout
+    assert "CAPTURE_STDERR_MARKER" in stderr
+    assert "CAPTURE_STDOUT_MARKER" in saved
+    assert "CAPTURE_STDERR_MARKER" in saved
+
+
+def test_capture_command_keeps_machine_xml_off_terminal_but_in_report(tmp_path, capsys):
+    report = Report(tmp_path / "report.txt")
+    command = [
+        sys.executable, "-c",
+        "import sys; print('<nmaprun><host/></nmaprun>'); print('NMAP_PROGRESS_MARKER', file=sys.stderr)",
+        "-oX", "-",
+    ]
+
+    result, stdout, stderr = report.capture_command("Nmap XML output test", command, timeout=10)
+    report.close()
+
+    terminal = capsys.readouterr().out
+    saved = (tmp_path / "report.txt").read_text()
+    assert result == 0
+    assert "<nmaprun>" in stdout
+    assert "NMAP_PROGRESS_MARKER" in stderr
+    assert "<nmaprun>" not in terminal
+    assert "NMAP_PROGRESS_MARKER" in terminal
+    assert "<nmaprun>" in saved
