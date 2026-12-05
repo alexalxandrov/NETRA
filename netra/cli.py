@@ -4,6 +4,7 @@ import argparse
 import csv
 import datetime as dt
 import ipaddress
+import json
 import os
 import re
 import shlex
@@ -147,6 +148,35 @@ def private_target(raw: str) -> str:
     return str(network)
 
 
+def detect_interface_scopes(interface: str) -> list[str]:
+    """Infer local IPv4 CIDRs from the selected interface; never guess from other links."""
+    if not command_exists("ip"):
+        return []
+    try:
+        result = subprocess.run(["ip", "-j", "-4", "addr", "show", "dev", interface],
+                                capture_output=True, text=True, timeout=5, check=False)
+        if result.returncode:
+            return []
+        document = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return []
+    scopes = []
+    for item in document:
+        for address in item.get("addr_info", []):
+            if address.get("family") != "inet" or address.get("scope") != "global":
+                continue
+            try:
+                network = ipaddress.ip_interface(
+                    f"{address['local']}/{address['prefixlen']}"
+                ).network
+                normalized = private_target(str(network))
+            except (KeyError, ValueError):
+                continue
+            if normalized not in scopes:
+                scopes.append(normalized)
+    return scopes
+
+
 def create_run_dir() -> Path:
     base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "netra" / "runs"
     base.mkdir(parents=True, exist_ok=True)
@@ -225,12 +255,12 @@ def analyze_capture(pcap: Path, out: Path) -> dict:
     ]
     for filename, extra in jobs:
         path = out / filename
-        rc = run_to_file(["tshark", "-r", str(pcap), *extra], path, timeout=1800)
+        rc = run_to_file(["tshark", "-n", "-r", str(pcap), *extra], path, timeout=1800)
         reports[filename] = rc
         status = GREEN + "OK" + RESET if rc == 0 else YELLOW + f"exit {rc}" + RESET
         print(f"  {filename:<32} {status}")
     detail_path = out / "packet_dissection.txt"
-    rc = run_to_file(["tshark", "-r", str(pcap), "-V"], detail_path, timeout=3600)
+    rc = run_to_file(["tshark", "-n", "-r", str(pcap), "-V"], detail_path, timeout=3600)
     reports["packet_dissection.txt"] = rc
     print(f"  {'packet_dissection.txt':<32} " +
           (GREEN + "OK" + RESET if rc == 0 else YELLOW + f"exit {rc}" + RESET))
@@ -241,7 +271,7 @@ def analyze_capture(pcap: Path, out: Path) -> dict:
         "dns.qry.name", "http.host", "http.request.uri", "tls.handshake.extensions_server_name",
     ]
     packet_path = out / "packets_index.txt"
-    cmd = ["tshark", "-r", str(pcap), "-T", "fields", "-E", "header=y",
+    cmd = ["tshark", "-n", "-r", str(pcap), "-T", "fields", "-E", "header=y",
            "-E", "separator=\\t", "-E", "quote=d", "-E", "occurrence=a"]
     for field in fields:
         cmd.extend(["-e", field])
@@ -507,13 +537,23 @@ def main(argv: list[str] | None = None) -> int:
     target = ""
     hosts: list[str] = []
     if command_exists("nmap") and yes_no("После анализа выполнить разведку всех хостов в локальной сети?", True):
-        while True:
+        detected = detect_interface_scopes(interface)
+        if len(detected) == 1:
+            suggested = detected[0]
+            print(f"Подсеть выбранного интерфейса обнаружена автоматически: {CYAN}{suggested}{RESET}")
+            raw = ask("Сканируемая локальная подсеть / IP", suggested)
+        elif len(detected) > 1:
+            suggested = choose("Выбери подсеть именно этого интерфейса", detected, 1)
+            raw = ask("Сканируемая локальная подсеть / IP", suggested)
+        else:
             raw = ask("Локальная подсеть / IP (пример 192.168.1.0/24)")
+        while True:
             try:
                 target = private_target(raw)
                 break
             except ValueError as exc:
                 print(f"{RED}{exc}{RESET}")
+                raw = ask("Введи корректный локальный диапазон")
         hosts = discover_hosts(target, out)
         xml = comprehensive_nmap(hosts, out)
         records = parse_nmap_xml(xml) if xml else []

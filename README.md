@@ -11,7 +11,7 @@ There is no graphical interface and no Python runtime dependency. The interactiv
 3. NETRA captures traffic to an original PCAPNG. No DPI, Nmap, Nikto or Metasploit analysis runs during this phase.
 4. After capture stops, choose whether to start offline analysis.
 5. TShark generates protocol hierarchy, TCP/UDP conversations, IP endpoints, expert diagnostics, packet index and verbose packet dissection.
-6. Optionally provide an authorized private/local IP or CIDR scope.
+6. NETRA suggests the selected interface's local IPv4 subnet automatically; confirm or override it with an authorized private/local IP or CIDR.
 7. Nmap discovers live hosts, then (with separate confirmation) inventories all TCP ports and service versions for discovered hosts.
 8. If installed and explicitly approved, Nikto checks discovered HTTP(S) services and Metasploit runs only selected auxiliary version-identification scanners for HTTP, SSH and SMB.
 
