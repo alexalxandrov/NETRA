@@ -55,7 +55,10 @@ class Report:
         self.stream.flush()
 
     def section(self, title: str) -> None:
-        self.write("\n" + "═" * 14 + f" {title} " + "═" * 14)
+        line = "═" * 14 + f" {title} " + "═" * 14
+        self.write("\n" + line)
+        print(f"\n\033[96m\033[1m{line}\033[0m")
+
 
     def stream_command(
         self, label: str, command: list[str], timeout: int = 300,
@@ -63,6 +66,7 @@ class Report:
     ) -> int:
         self.write(f"\n[COMMAND] {label}")
         self.write("$ " + shlex.join(command))
+        print(f"\033[96m[RUN]\033[0m {label}")
         started = time.monotonic()
         started_at = dt.datetime.now().astimezone().isoformat()
         rc, error = 127, ""
@@ -113,6 +117,7 @@ class Report:
         """Capture output in memory only when a parser (Nmap XML) needs it."""
         self.write(f"\n[COMMAND] {label}")
         self.write("$ " + shlex.join(command))
+        print(f"\033[96m[RUN]\033[0m {label}")
         started = time.monotonic()
         started_at = dt.datetime.now().astimezone().isoformat()
         rc, stdout, stderr, error = 127, "", "", ""
@@ -525,10 +530,17 @@ def analyze_capture(report: Report, pcap: Path) -> dict[str, int]:
             "-e", "tls.handshake.extensions_server_name",
         ], timeout=1800,
     )
-    results["Verbose packet dissection"] = report.stream_command(
-        "Verbose packet dissection — first 3000 frames",
-        ["tshark", "-n", "-r", str(pcap), "-c", "3000", "-V"], timeout=1800,
-    )
+    if yes_no(
+        "Включить подробную построчную расшифровку первых 3000 пакетов? Это может увеличить отчёт и занять время.",
+        default=True,
+    ):
+        results["Verbose packet dissection"] = report.stream_command(
+            "Verbose packet dissection — first 3000 frames",
+            ["tshark", "-n", "-r", str(pcap), "-c", "3000", "-V"], timeout=1800,
+        )
+    else:
+        report.write("Verbose packet dissection skipped by operator.")
+
     for binary, command in [
         ("capinfos", ["capinfos", str(pcap)]),
         ("tcpdump", ["tcpdump", "-nn", "-r", str(pcap), "-c", "2000"]),
