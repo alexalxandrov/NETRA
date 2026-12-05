@@ -1,14 +1,17 @@
 """Single-report / single-PCAPNG NETRA field workflow."""
 from __future__ import annotations
 
+import codecs
 import datetime as dt
 import ipaddress
 import json
 import os
 import re
+import selectors
 import shlex
 import shutil
 import signal
+import sys
 import subprocess
 import tempfile
 import time
@@ -38,7 +41,7 @@ PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
 
 
 class Report:
-    """Append-only report; every tool writes into this single stream."""
+    """Append-only report with live terminal mirroring of tool output."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -54,11 +57,133 @@ class Report:
             self.stream.write("\n")
         self.stream.flush()
 
+    def write_raw(self, value: str) -> None:
+        """Write tool output verbatim to the report without adding line breaks."""
+        if value:
+            self.stream.write(value)
+            self.stream.flush()
+
     def section(self, title: str) -> None:
         line = "═" * 14 + f" {title} " + "═" * 14
         self.write("\n" + line)
         print(f"\n\033[96m\033[1m{line}\033[0m")
 
+    @staticmethod
+    def _signal_group(proc: subprocess.Popen, sig: int) -> None:
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            pass
+
+    def _pump_process(
+        self,
+        proc: subprocess.Popen,
+        label: str,
+        timeout: int,
+        *,
+        interrupt_on_timeout: bool = False,
+        capture: bool = False,
+        hide_machine_stdout: bool = False,
+    ) -> tuple[int, str, str, bool]:
+        """Relay child output live, retain it in the report, and optionally return it."""
+        selector = selectors.DefaultSelector()
+        channels: dict[str, object] = {}
+        decoders: dict[str, object] = {}
+        buffers: dict[str, list[str]] = {"stdout": [], "stderr": []}
+
+        if proc.stdout is not None:
+            channels["stdout"] = proc.stdout
+            decoders["stdout"] = codecs.getincrementaldecoder("utf-8")("replace")
+            selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
+        if proc.stderr is not None:
+            channels["stderr"] = proc.stderr
+            decoders["stderr"] = codecs.getincrementaldecoder("utf-8")("replace")
+            selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+        timed_out = False
+        termination_stage = 0
+        termination_deadline = 0.0
+        deadline = time.monotonic() + timeout
+
+        print(f"\n[TOOL OUTPUT] {label}")
+        if hide_machine_stdout:
+            print("[TOOL OUTPUT] Machine-readable stdout is retained in report.txt; raw XML is hidden.")
+
+        try:
+            while selector.get_map():
+                now = time.monotonic()
+                if termination_stage == 0 and now >= deadline and proc.poll() is None:
+                    timed_out = True
+                    termination_stage = 1
+                    self._signal_group(proc, signal.SIGINT if interrupt_on_timeout else signal.SIGTERM)
+                    termination_deadline = now + (20 if interrupt_on_timeout else 5)
+                elif termination_stage == 1 and now >= termination_deadline and proc.poll() is None:
+                    termination_stage = 2
+                    self._signal_group(proc, signal.SIGTERM)
+                    termination_deadline = now + 5
+                elif termination_stage == 2 and now >= termination_deadline and proc.poll() is None:
+                    termination_stage = 3
+                    self._signal_group(proc, signal.SIGKILL)
+                    termination_deadline = now + 5
+
+                wait_for = 0.2
+                if termination_stage == 0:
+                    wait_for = min(wait_for, max(0.01, deadline - now))
+                elif termination_stage in {1, 2}:
+                    wait_for = min(wait_for, max(0.01, termination_deadline - now))
+
+                for key, _ in selector.select(wait_for):
+                    channel = key.data
+                    try:
+                        chunk = os.read(key.fd, 8192)
+                    except OSError:
+                        chunk = b""
+
+                    if chunk:
+                        text = decoders[channel].decode(chunk)
+                        if not text:
+                            continue
+                        buffers[channel].append(text)
+                        self.write_raw(text)
+                        show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
+                        if show_on_terminal:
+                            sys.stdout.write(text)
+                            sys.stdout.flush()
+                    else:
+                        tail = decoders[channel].decode(b"", final=True)
+                        if tail:
+                            buffers[channel].append(tail)
+                            self.write_raw(tail)
+                            show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
+                            if show_on_terminal:
+                                sys.stdout.write(tail)
+                                sys.stdout.flush()
+                        try:
+                            selector.unregister(key.fileobj)
+                        except Exception:
+                            pass
+                        key.fileobj.close()
+        finally:
+            selector.close()
+
+        rc = proc.wait()
+        if timed_out and interrupt_on_timeout and rc == -signal.SIGINT:
+            rc = 0
+        elif timed_out and rc == 0:
+            rc = 124
+
+        stdout = "".join(buffers["stdout"])
+        stderr = "".join(buffers["stderr"])
+        if stdout and not stdout.endswith("\n"):
+            self.write_raw("\n")
+            if not hide_machine_stdout:
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+        if stderr and not stderr.endswith("\n"):
+            self.write_raw("\n")
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+        return rc, stdout, stderr, timed_out
 
     def stream_command(
         self, label: str, command: list[str], timeout: int = 300,
@@ -72,37 +197,21 @@ class Report:
         rc, error = 127, ""
         try:
             proc = subprocess.Popen(
-                command, stdout=self.stream, stderr=subprocess.STDOUT,
-                text=True, start_new_session=True,
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=None,
+                text=False,
+                bufsize=0,
+                start_new_session=True,
             )
-            try:
-                rc = proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                error = f"duration/timeout limit reached at {timeout}s; stopping process"
-                stop_signal = signal.SIGINT if interrupt_on_timeout else signal.SIGTERM
-                try:
-                    os.killpg(proc.pid, stop_signal)
-                except ProcessLookupError:
-                    pass
-                try:
-                    rc = proc.wait(timeout=20 if interrupt_on_timeout else 5)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        rc = proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                        rc = proc.wait()
-                if interrupt_on_timeout and rc == -2:
-                    rc = 0
-                elif rc == 0:
-                    rc = 124
+            rc, _, _, timed_out = self._pump_process(
+                proc, label, timeout,
+                interrupt_on_timeout=interrupt_on_timeout,
+                capture=False,
+            )
+            if timed_out:
+                error = f"duration/timeout limit reached at {timeout}s; process group stopped"
         except OSError as exc:
             rc, error = 127, f"{type(exc).__name__}: {exc}"
         self.write(
@@ -111,27 +220,40 @@ class Report:
         )
         if error:
             self.write("[ERROR] " + error)
+            print(f"\n[TOOL ERROR] {label}: {error}")
         return rc
 
-    def capture_command(self, label: str, command: list[str], timeout: int = 300) -> tuple[int, str, str]:
-        """Capture output in memory only when a parser (Nmap XML) needs it."""
+    def capture_command(
+        self, label: str, command: list[str], timeout: int = 300
+    ) -> tuple[int, str, str]:
+        """Capture parser output while displaying human-readable tool output live."""
         self.write(f"\n[COMMAND] {label}")
         self.write("$ " + shlex.join(command))
         print(f"\033[96m[RUN]\033[0m {label}")
         started = time.monotonic()
         started_at = dt.datetime.now().astimezone().isoformat()
         rc, stdout, stderr, error = 127, "", "", ""
+        machine_xml = "-oX" in command and "-" in command
         try:
-            result = subprocess.run(
-                command, capture_output=True, text=True, errors="replace",
-                timeout=timeout, check=False,
+            proc = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=None,
+                text=False,
+                bufsize=0,
+                start_new_session=True,
             )
-            rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        except subprocess.TimeoutExpired as exc:
-            rc, stdout, stderr = 124, _decode(exc.stdout), _decode(exc.stderr)
-            error = f"timeout after {timeout}s"
+            rc, stdout, stderr, timed_out = self._pump_process(
+                proc, label, timeout,
+                capture=True,
+                hide_machine_stdout=machine_xml,
+            )
+            if timed_out:
+                error = f"timeout after {timeout}s; process group stopped"
         except OSError as exc:
             error = f"{type(exc).__name__}: {exc}"
+
         self.write("[STDOUT]")
         self.write(stdout.rstrip("\n") if stdout else "(empty)")
         if stderr:
@@ -143,8 +265,8 @@ class Report:
         )
         if error:
             self.write("[ERROR] " + error)
+            print(f"\n[TOOL ERROR] {label}: {error}")
         return rc, stdout, stderr
-
 
 def _decode(value: str | bytes | None) -> str:
     if value is None:
