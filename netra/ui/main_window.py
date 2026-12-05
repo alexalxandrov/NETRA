@@ -884,6 +884,7 @@ class MainWindow(QMainWindow):
             table = getattr(self, table_name, None)
             if table is None:
                 continue
+            sorting_was_enabled = table.isSortingEnabled()
             table.setSortingEnabled(False)
             table.setUpdatesEnabled(False)
             try:
@@ -906,7 +907,7 @@ class MainWindow(QMainWindow):
                 for _ in range(overflow):
                     table.removeRow(0)
             finally:
-                table.setSortingEnabled(True)
+                table.setSortingEnabled(sorting_was_enabled)
                 table.setUpdatesEnabled(True)
                 table.viewport().update()
         self._filter_packet_rows()
