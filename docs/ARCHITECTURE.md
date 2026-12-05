@@ -33,7 +33,7 @@
 
 ## Capture
 
-NETRA uses TShark for packet decoding and Dumpcap for PCAPNG retention when available. These are separate capture processes in this foundation and therefore may duplicate interface capture work; a future capture-engine consolidation should remove the duplicate acquisition path. TShark output is buffered across QProcess chunks before parsing. SQLite writes are batched to avoid a transaction per packet.
+NETRA uses one TShark process with `-w`, `-P` and `-T fields`: it writes original PCAPNG packets while emitting decoded fields to stdout. A CI integration test verifies that this combination both preserves a PCAPNG file and emits the requested fields. TShark output is buffered across QProcess chunks before parsing. SQLite writes are batched to avoid a transaction per packet.
 
 ## Wi-Fi
 
