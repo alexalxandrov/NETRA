@@ -20,5 +20,7 @@ def test_main_window_builds_with_read_only_console(tmp_path, monkeypatch):
     assert window.devices_table.columnCount() == 7
     assert window.services_table.columnCount() == 7
     assert window.networks_table.columnCount() == 9
+    capture_args = window._capture_args("lo", tmp_path / "sample.pcapng")
+    assert "-b" in capture_args and "files:10" in capture_args and "-w" in capture_args
     window.close()
     app.processEvents()
