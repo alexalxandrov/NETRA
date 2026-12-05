@@ -16,8 +16,10 @@ import time
 from pathlib import Path
 from typing import TextIO
 
+from .core.toolbox import (collect_tool_inventory, record_tool_event, run_logged_command, run_offline_capture_utilities, run_supplemental_checks, run_system_diagnostics, write_tool_execution_matrix)
+
 APP = "NETRA"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 RESET = "\033[0m"
 BOLD = "\033[1m"
 DIM = "\033[2m"
@@ -46,14 +48,25 @@ class Tee:
 
 def banner():
     print(f"""{CYAN}{BOLD}
- _   _ _____ _____ ____      _
-| \\ | | ____|_   _|  _ \\    / \\
-|  \\| |  _|   | | | |_) |  / _ \\
-| |\\  | |___  | | |  _ <  / ___ \\
-|_| \\_|_____| |_| |_| \\_\\/_/   \\_\\
-{RESET}{DIM}NETWORK ENVIRONMENT TRACKING & RECONNAISSANCE ARCHIVE{RESET}
-{BLUE}Terminal Operations Suite  ·  v{VERSION}{RESET}
+╔══════════════════════════════════════════════════════════════════════════╗
+║  NETRA  //  FIELD NETWORK OBSERVATORY                                   ║
+║  NETWORK ENVIRONMENT TRACKING & RECONNAISSANCE ARCHIVE                  ║
+║  TERMINAL CONTROL PLANE  ·  v{VERSION:<8}                                  ║
+╚══════════════════════════════════════════════════════════════════════════╝
+{RESET}{DIM}CAPTURE  /  DPI  /  ASSET DISCOVERY  /  SERVICE AUDIT  /  EVIDENCE{RESET}
 """)
+
+
+def panel(title: str, rows: list[str]):
+    width = min(112, max(76, max((len(row) for row in rows), default=0) + 4))
+    print(f"{CYAN}┏{'━' * (width - 2)}┓{RESET}")
+    heading = f"  {title}"
+    print(f"{CYAN}┃{BOLD}{heading:<{width - 2}}{RESET}{CYAN}┃{RESET}")
+    print(f"{CYAN}┣{'━' * (width - 2)}┫{RESET}")
+    for row in rows:
+        clipped = row if len(row) <= width - 4 else row[:width - 7] + "..."
+        print(f"{CYAN}┃{RESET}  {clipped:<{width - 4}}{CYAN}┃{RESET}")
+    print(f"{CYAN}┗{'━' * (width - 2)}┛{RESET}")
 
 
 def section(title: str):
@@ -85,21 +98,10 @@ def choose(prompt: str, options: list[str], default: int = 1) -> str:
 
 
 def run_to_file(command: list[str], output: Path, timeout: int | None = None) -> int:
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", encoding="utf-8", errors="replace") as stream:
-        stream.write("$ " + shlex.join(command) + "\n\n")
-        stream.flush()
-        try:
-            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
-                                    text=True, timeout=timeout, check=False)
-            stream.write(f"\n\n[NETRA exit code: {result.returncode}]\n")
-            return result.returncode
-        except subprocess.TimeoutExpired:
-            stream.write("\n[NETRA: command timed out]\n")
-            return 124
-        except OSError as exc:
-            stream.write(f"\n[NETRA: execution failed: {exc}]\n")
-            return 127
+    """Execute a tool with separate stdout, stderr and machine-readable debug traces."""
+    return run_logged_command(
+        command, output, timeout=timeout or 7200, label=output.stem
+    )
 
 
 def command_exists(name: str) -> bool:
@@ -146,31 +148,49 @@ def privileged(command: list[str]) -> list[str]:
 
 
 def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) -> int:
-    """Passive Wi-Fi survey; always attempt to restore managed mode."""
+    """Passive Wi-Fi survey with rollback even when monitor-mode startup partially fails."""
     if not command_exists("airmon-ng") or not command_exists("airodump-ng"):
         print(f"{RED}Нужен пакет aircrack-ng (airmon-ng + airodump-ng).{RESET}")
         return 127
+
     before = monitor_interfaces()
     restore = interface not in before
     monitor_if = interface
-    nm_active = subprocess.run(["systemctl", "is-active", "NetworkManager"],
-                               capture_output=True, text=True, check=False).stdout.strip() == "active"
+    nm_active = subprocess.run(
+        ["systemctl", "is-active", "NetworkManager"],
+        capture_output=True, text=True, check=False,
+    ).stdout.strip() == "active"
     radio, connection = "enabled", ""
+    start_rc = 0
     if restore:
         print(f"{YELLOW}Wi-Fi адаптер временно потеряет managed-подключение.{RESET}")
         if not yes_no("Разрешаешь автоматический переход в monitor и обратное восстановление?", False):
             return 0
         if command_exists("nmcli"):
-            q = subprocess.run(["nmcli", "-t", "-f", "WIFI", "radio"], capture_output=True, text=True)
+            q = subprocess.run(
+                ["nmcli", "-t", "-f", "WIFI", "radio"],
+                capture_output=True, text=True, check=False,
+            )
             if q.returncode == 0:
                 radio = q.stdout.strip().lower()
-            q = subprocess.run(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", interface],
-                               capture_output=True, text=True)
+            q = subprocess.run(
+                ["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", interface],
+                capture_output=True, text=True, check=False,
+            )
             if q.returncode == 0 and q.stdout.strip() not in {"", "--"}:
                 connection = q.stdout.strip()
-        started = subprocess.run(privileged(["airmon-ng", "start", interface]),
-                                 capture_output=True, text=True, timeout=60)
-        (out / "airmon_start.txt").write_text(started.stdout + started.stderr, encoding="utf-8")
+
+        start_command = privileged(["airmon-ng", "start", interface])
+        start_time = dt.datetime.now().astimezone().isoformat()
+        start_clock = time.monotonic()
+        started = subprocess.run(
+            start_command, capture_output=True, text=True, timeout=60, check=False,
+        )
+        start_rc = started.returncode
+        (out / "airmon_start.txt").write_text(
+            "$ " + shlex.join(start_command) + "\n" + started.stdout + started.stderr,
+            encoding="utf-8",
+        )
         after = monitor_interfaces()
         created = sorted(after - before)
         if interface in after:
@@ -178,23 +198,83 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
         elif created:
             monitor_if = created[0]
         else:
-            match = re.search(r"monitor mode vif enabled for \[[^\]]+\](\S+)",
-                              started.stdout + started.stderr)
+            match = re.search(
+                r"monitor mode vif enabled for \[[^\]]+\](\S+)",
+                started.stdout + started.stderr,
+            )
             monitor_if = match.group(1) if match else ""
-        if started.returncode or not monitor_if:
-            print(f"{RED}Не удалось включить monitor mode; см. airmon_start.txt{RESET}")
-            return started.returncode or 1
+        record_tool_event(
+            out, "airmon_start", start_command, start_time,
+            time.monotonic() - start_clock, start_rc,
+            {"interface": interface, "monitor_interface": monitor_if,
+             "monitor_interfaces_before": sorted(before),
+             "monitor_interfaces_after": sorted(after),
+             "stdout_file": "airmon_start.txt"},
+        )
+
+        if start_rc != 0 or not monitor_if:
+            print(f"{RED}Не удалось корректно включить monitor mode; выполняю rollback.{RESET}")
+            rollback_if = monitor_if or interface
+            stop_command = privileged(["airmon-ng", "stop", rollback_if])
+            stop_time = dt.datetime.now().astimezone().isoformat()
+            stop_clock = time.monotonic()
+            stopped = subprocess.run(
+                stop_command, capture_output=True, text=True, timeout=60, check=False,
+            )
+            (out / "airmon_rollback.txt").write_text(
+                "$ " + shlex.join(stop_command) + "\n" + stopped.stdout + stopped.stderr,
+                encoding="utf-8",
+            )
+            record_tool_event(
+                out, "airmon_rollback", stop_command, stop_time,
+                time.monotonic() - stop_clock, stopped.returncode,
+                {"interface": rollback_if, "reason": "monitor startup failed"},
+            )
+            restore_results = []
+            if command_exists("nmcli") and radio == "enabled":
+                restore_results.append(subprocess.run(
+                    ["nmcli", "radio", "wifi", "on"], capture_output=True, text=True, check=False
+                ).returncode)
+                restore_results.append(subprocess.run(
+                    ["nmcli", "device", "set", interface, "managed", "yes"],
+                    capture_output=True, text=True, check=False,
+                ).returncode)
+                if connection:
+                    restore_results.append(subprocess.run(
+                        ["nmcli", "connection", "up", "id", connection, "ifname", interface],
+                        capture_output=True, text=True, timeout=60, check=False,
+                    ).returncode)
+            if nm_active:
+                restore_results.append(subprocess.run(
+                    ["systemctl", "start", "NetworkManager"],
+                    capture_output=True, text=True, check=False,
+                ).returncode)
+            (out / "wireless_restore_status.txt").write_text(
+                f"startup_failed=true\nrollback_interface={rollback_if}\n"
+                f"airmon_rollback_exit={stopped.returncode}\n"
+                f"NetworkManager_was_active={nm_active}\n"
+                f"saved_connection={connection or 'none'}\n"
+                f"restore_command_exit_codes={restore_results}\n",
+                encoding="utf-8",
+            )
+            return start_rc or 1
 
     prefix = out / "wifi_survey"
-    command = privileged(["airodump-ng", "--band", "abg", "--write", str(prefix),
-                          "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if])
+    command = privileged([
+        "airodump-ng", "--band", "abg", "--write", str(prefix),
+        "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if,
+    ])
     log = (out / "airodump_process.txt").open("w", encoding="utf-8")
     process, rc = None, 0
+    airodump_started_at = dt.datetime.now().astimezone().isoformat()
+    airodump_started = time.monotonic()
     try:
         log.write("$ " + shlex.join(command) + "\n")
         log.flush()
-        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log,
-                                    start_new_session=True, text=True)
+        process = subprocess.Popen(
+            command, stdout=subprocess.DEVNULL, stderr=log,
+            start_new_session=True, text=True,
+        )
         start = time.monotonic()
         while process.poll() is None:
             elapsed = int(time.monotonic() - start)
@@ -220,25 +300,64 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
     except (OSError, subprocess.SubprocessError) as exc:
         log.write(f"\nNETRA error: {exc}\n")
         rc = 1
+        if process and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
     finally:
         log.write(f"\n[exit={rc}]\n")
         log.close()
+        record_tool_event(
+            out, "airodump_capture", command, airodump_started_at,
+            time.monotonic() - airodump_started, rc,
+            {"interface": monitor_if, "duration_seconds_requested": seconds,
+             "process_started": process is not None, "log_file": "airodump_process.txt"},
+        )
         if restore:
-            stopped = subprocess.run(privileged(["airmon-ng", "stop", monitor_if]),
-                                      capture_output=True, text=True, timeout=60)
-            (out / "airmon_stop.txt").write_text(stopped.stdout + stopped.stderr, encoding="utf-8")
+            stop_command = privileged(["airmon-ng", "stop", monitor_if])
+            stop_time = dt.datetime.now().astimezone().isoformat()
+            stop_clock = time.monotonic()
+            stopped = subprocess.run(
+                stop_command, capture_output=True, text=True, timeout=60, check=False,
+            )
+            (out / "airmon_stop.txt").write_text(
+                "$ " + shlex.join(stop_command) + "\n" + stopped.stdout + stopped.stderr,
+                encoding="utf-8",
+            )
+            record_tool_event(
+                out, "airmon_stop", stop_command, stop_time,
+                time.monotonic() - stop_clock, stopped.returncode,
+                {"monitor_interface": monitor_if, "stdout_file": "airmon_stop.txt"},
+            )
+            restore_results = []
             if command_exists("nmcli") and radio == "enabled":
-                subprocess.run(["nmcli", "radio", "wifi", "on"], capture_output=True, text=True)
-                subprocess.run(["nmcli", "device", "set", interface, "managed", "yes"],
-                               capture_output=True, text=True)
+                restore_results.append(subprocess.run(
+                    ["nmcli", "radio", "wifi", "on"], capture_output=True, text=True, check=False
+                ).returncode)
+                restore_results.append(subprocess.run(
+                    ["nmcli", "device", "set", interface, "managed", "yes"],
+                    capture_output=True, text=True, check=False,
+                ).returncode)
                 if connection:
-                    subprocess.run(["nmcli", "connection", "up", "id", connection, "ifname", interface],
-                                   capture_output=True, text=True, timeout=60)
+                    restore_results.append(subprocess.run(
+                        ["nmcli", "connection", "up", "id", connection, "ifname", interface],
+                        capture_output=True, text=True, timeout=60, check=False,
+                    ).returncode)
             if nm_active:
-                subprocess.run(["systemctl", "start", "NetworkManager"], capture_output=True, text=True)
+                restore_results.append(subprocess.run(
+                    ["systemctl", "start", "NetworkManager"],
+                    capture_output=True, text=True, check=False,
+                ).returncode)
             (out / "wireless_restore_status.txt").write_text(
-                f"airmon_stop_exit={stopped.returncode}\nNetworkManager_was_active={nm_active}\n"
-                f"saved_connection={connection or 'none'}\n", encoding="utf-8")
+                f"startup_failed=false\nairmon_stop_exit={stopped.returncode}\n"
+                f"NetworkManager_was_active={nm_active}\n"
+                f"saved_connection={connection or 'none'}\n"
+                f"restore_command_exit_codes={restore_results}\n",
+                encoding="utf-8",
+            )
 
     caps = sorted(out.glob("wifi_survey-*.cap"))
     for i, path in enumerate(sorted(out.glob("wifi_survey-*.csv")), 1):
@@ -248,8 +367,10 @@ def capture_monitor_auto(interface: str, seconds: int, pcapng: Path, out: Path) 
     if not caps:
         print(f"{RED}Нет PCAP от airodump-ng; см. airodump_process.txt{RESET}")
         return rc or 1
-    converted = run_to_file(["tshark", "-n", "-r", str(caps[0]), "-w", str(pcapng)],
-                            out / "pcapng_conversion.txt", timeout=1800)
+    converted = run_to_file(
+        ["tshark", "-n", "-r", str(caps[0]), "-w", str(pcapng)],
+        out / "pcapng_conversion.txt", timeout=1800,
+    )
     for path in caps:
         path.unlink(missing_ok=True)
     return converted if converted else (0 if rc in (0, 130, -2) else rc)
@@ -346,11 +467,16 @@ def detect_interface_scopes(interface: str) -> list[str]:
     return scopes
 
 
-def create_run_dir() -> Path:
-    base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "netra" / "runs"
-    base.mkdir(parents=True, exist_ok=True)
+def create_run_dir(base: Path | None = None) -> Path:
+    """Create a visible, user-controlled results directory (never under .local)."""
+    root = (base or Path(os.environ.get("NETRA_OUTPUT_DIR", Path.home() / "NETRA_Results"))).expanduser()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = dt.datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
-    path = base / f"NETRA_{stamp}"
+    path = root / f"NETRA_{stamp}"
+    suffix = 1
+    while path.exists():
+        path = root / f"NETRA_{stamp}_{suffix:02d}"
+        suffix += 1
     path.mkdir(mode=0o700)
     return path
 
@@ -632,6 +758,10 @@ def write_summary(out: Path, pcap: Path, target: str, hosts: list[str], reports:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="netra", description="NETRA terminal network observatory")
     parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument(
+        "--output-dir", type=Path, default=None,
+        help="visible results root (default: ~/NETRA_Results; also NETRA_OUTPUT_DIR)",
+    )
     args = parser.parse_args(argv)
     if not sys.stdin.isatty():
         parser.error("NETRA interactive workflow requires a terminal (TTY).")
@@ -688,7 +818,7 @@ def main(argv: list[str] | None = None) -> int:
             pass
         print("Допустимо от 1 до 1440 минут.")
     seconds = minutes * 60
-    out = create_run_dir()
+    out = create_run_dir(args.output_dir)
     log = (out / "terminal.log").open("w", encoding="utf-8", buffering=1)
     sys.stdout = Tee(sys.__stdout__, log)
     sys.stderr = Tee(sys.__stderr__, log)
@@ -700,8 +830,42 @@ def main(argv: list[str] | None = None) -> int:
     ]
     (out / "run_metadata.txt").write_text("\n".join(metadata) + "\n", encoding="utf-8")
     print(f"\n{GREEN}Каталог сеанса создан: {out}{RESET}")
+    print(f"{CYAN}Собираю инвентарь Kali-утилит и локальные диагностические данные...{RESET}")
+    tool_inventory = collect_tool_inventory(out)
+    print(
+        f"  Инструментов в каталоге: {tool_inventory['catalog_entries']} | "
+        f"доступно: {GREEN}{tool_inventory['available']}{RESET} | "
+        f"не установлено: {YELLOW}{tool_inventory['missing']}{RESET}"
+    )
+    panel("ACTIVE OPERATION", [
+        f"VERSION   : NETRA {VERSION}",
+        f"INTERFACE : {interface}",
+        f"MODE      : {'WI-FI MONITOR AUTO' if monitor else 'NETWORK CAPTURE'}",
+        f"DURATION  : {minutes} minute(s)",
+        f"OUTPUT    : {out}",
+    ])
+    print(f"  Полный список: {out / 'tool_inventory.txt'}")
+    diagnostic_results = run_system_diagnostics(out, interface)
+    print(
+        f"  Локальная диагностика: {sum(rc == 0 for rc in diagnostic_results.values())}/"
+        f"{len(diagnostic_results)} команд завершились успешно"
+    )
+    capture_started_at = dt.datetime.now().astimezone().isoformat()
+    capture_started_clock = time.monotonic()
     capture_rc = (capture_monitor_auto(interface, seconds, pcap, out) if monitor
                   else capture(interface, seconds, pcap, "network"))
+    capture_command = (
+        ["NETRA-WIFI-MONITOR-AUTO", "--interface", interface, "--duration-seconds", str(seconds)]
+        if monitor else
+        ["tshark", "-i", interface, "-a", f"duration:{seconds}", "-w", str(pcap)]
+    )
+    record_tool_event(
+        out, "traffic_capture", capture_command, capture_started_at,
+        time.monotonic() - capture_started_clock, capture_rc,
+        {"mode": "monitor" if monitor else "network",
+         "pcapng": str(pcap), "pcapng_exists": pcap.exists(),
+         "pcapng_bytes": pcap.stat().st_size if pcap.exists() else 0},
+    )
     if capture_rc not in (0, 2, 130):
         print(f"{YELLOW}TShark завершился с кодом {capture_rc}; проверяю, остался ли пригодный PCAPNG.{RESET}")
     if not pcap.exists() or pcap.stat().st_size < 64:
@@ -713,6 +877,8 @@ def main(argv: list[str] | None = None) -> int:
         log.close()
         return 0
     reports = analyze_capture(pcap, out)
+    extra_capture_reports = run_offline_capture_utilities(pcap, out)
+    reports.update({f"{name}_capture.txt": rc for name, rc in extra_capture_reports.items()})
 
     target = ""
     hosts: list[str] = []
@@ -746,6 +912,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{YELLOW}Нет XML с результатами полного Nmap scan — Nikto/Metasploit этапы пропущены.{RESET}")
     else:
         records = []
+    run_supplemental_checks(records, out, interface=interface, target=target)
+    write_tool_execution_matrix(out)
     write_summary(out, pcap, target, hosts, reports)
     sys.stdout = sys.__stdout__
     sys.stderr = sys.__stderr__

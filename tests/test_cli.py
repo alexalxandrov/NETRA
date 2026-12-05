@@ -1,5 +1,5 @@
 import pytest
-from netra.cli import private_target, write_potential_entry_points
+from netra.cli import create_run_dir, private_target, write_potential_entry_points
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -45,3 +45,14 @@ def test_potential_entry_points_report_flags_exposed_admin_services(tmp_path):
     assert "TELNET" in report
     assert "192.168.1.20:443" in report
     assert "192.168.1.20:3389" not in report
+
+def test_create_run_dir_uses_visible_default_not_local(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("NETRA_OUTPUT_DIR", raising=False)
+
+    result = create_run_dir()
+
+    assert result.parent == tmp_path / "NETRA_Results"
+    assert ".local" not in str(result)
+    assert result.is_dir()
+    assert result.stat().st_mode & 0o777 == 0o700
