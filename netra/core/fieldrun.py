@@ -57,7 +57,10 @@ class Report:
     def section(self, title: str) -> None:
         self.write("\n" + "═" * 14 + f" {title} " + "═" * 14)
 
-    def stream_command(self, label: str, command: list[str], timeout: int = 300) -> int:
+    def stream_command(
+        self, label: str, command: list[str], timeout: int = 300,
+        *, interrupt_on_timeout: bool = False,
+    ) -> int:
         self.write(f"\n[COMMAND] {label}")
         self.write("$ " + shlex.join(command))
         started = time.monotonic()
@@ -71,20 +74,30 @@ class Report:
             try:
                 rc = proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                error = f"timeout after {timeout}s; process terminated"
+                error = f"duration/timeout limit reached at {timeout}s; stopping process"
+                stop_signal = signal.SIGINT if interrupt_on_timeout else signal.SIGTERM
                 try:
-                    os.killpg(proc.pid, signal.SIGTERM)
+                    os.killpg(proc.pid, stop_signal)
                 except ProcessLookupError:
                     pass
                 try:
-                    rc = proc.wait(timeout=5)
+                    rc = proc.wait(timeout=20 if interrupt_on_timeout else 5)
                 except subprocess.TimeoutExpired:
                     try:
-                        os.killpg(proc.pid, signal.SIGKILL)
+                        os.killpg(proc.pid, signal.SIGTERM)
                     except ProcessLookupError:
                         pass
-                    rc = proc.wait()
-                if rc == 0:
+                    try:
+                        rc = proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        rc = proc.wait()
+                if interrupt_on_timeout and rc == -2:
+                    rc = 0
+                elif rc == 0:
                     rc = 124
         except OSError as exc:
             rc, error = 127, f"{type(exc).__name__}: {exc}"
@@ -400,6 +413,7 @@ def capture_monitor(report: Report, interface: str, seconds: int, pcap: Path) ->
                 "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if,
             ]),
             timeout=seconds + 45,
+            interrupt_on_timeout=True,
         )
         for path in sorted(work.glob("survey-*.csv")):
             report.section(f"PASSIVE WI-FI INVENTORY — {path.name}")
