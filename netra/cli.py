@@ -755,11 +755,11 @@ def main(argv: list[str] | None = None) -> int:
             safe_nse_checks(records, out)
             nikto_checks(records, out)
             metasploit_checks(records, out)
-            run_supplemental_checks(records, out)
         else:
             print(f"{YELLOW}Нет XML с результатами полного Nmap scan — Nikto/Metasploit этапы пропущены.{RESET}")
     else:
         records = []
+    run_supplemental_checks(records, out)
     write_summary(out, pcap, target, hosts, reports)
     sys.stdout = sys.__stdout__
     sys.stderr = sys.__stderr__
