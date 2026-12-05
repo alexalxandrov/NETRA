@@ -35,6 +35,12 @@ No individual tool logs, XML files, JSON inventories, debug sidecars or intermed
 
 The session directory is created under the results directory explicitly supplied during interactive setup. Packet captures and reports can contain sensitive network information.
 
+## Live tool output
+
+NETRA mirrors the live stdout/stderr output of each launched utility directly into the terminal while also saving it in `report.txt`. Tool diagnostics are shown under a `[TOOL OUTPUT]` heading, interleaved with NETRA's own stage/status messages, so the operator can see what Nmap, TShark, APT, Metasploit and other utilities are doing while they run.
+
+Machine-readable Nmap XML is kept in memory and in the report for parsing, but is not dumped raw onto the terminal. Nmap's human-readable diagnostics/progress from stderr remain visible.
+
 ## Reconnaissance workflow
 
 NETRA inventories installed Kali tools and Debian packages, then asks once whether to install missing recommended diagnostic packages. It collects system/network diagnostics, captures traffic and runs offline DPI after the operator has selected all session settings.
