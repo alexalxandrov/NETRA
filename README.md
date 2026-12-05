@@ -50,11 +50,11 @@ Expected files:
 - run_metadata.txt — interface, mode, start time and duration.
 - protocol_hierarchy.txt, tcp_conversations.txt, udp_conversations.txt, ip_endpoints.txt.
 - expert_diagnostics.txt, packet_dissection.txt, packets_index.txt.
-- nmap_*.txt, nmap_*.xml, hosts_up.txt.
+- nmap_*.txt (including the Nmap XML-formatted report stored as text), hosts_up.txt.
 - nikto_*.txt and Metasploit auxiliary output when approved and available.
 - summary.txt — final overview and artifact inventory.
 
-Reports and scan artifacts are text or XML; the raw capture remains PCAPNG. No evidence file is uploaded to a cloud service.
+All report and scan artifacts are text files; the only binary evidence capture is the original PCAPNG. No evidence file is uploaded to a cloud service.
 
 ## Scope and safety
 

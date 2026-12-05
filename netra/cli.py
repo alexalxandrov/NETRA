@@ -259,7 +259,7 @@ def discover_hosts(target: str, out: Path) -> list[str]:
         print("Сетевое сканирование пропущено.")
         return []
     normal = out / "nmap_discovery.txt"
-    grepable = out / "nmap_discovery.gnmap"
+    grepable = out / "nmap_discovery_grepable.txt"
     command = ["nmap", "-n", "-sn", "-PE", "-PS22,80,443,445", "-PA80,443",
                "-PU53,161", "-oN", str(normal), "-oG", str(grepable), target]
     rc = run_to_file(command, out / "nmap_discovery_console.txt", timeout=1800)
@@ -277,7 +277,7 @@ def discover_hosts(target: str, out: Path) -> list[str]:
                     hosts.append(ip)
     print(f"Обнаружено активных узлов: {GREEN}{len(hosts)}{RESET}")
     (out / "hosts_up.txt").write_text("\n".join(hosts) + ("\n" if hosts else ""), encoding="utf-8")
-    return hosts[:256]
+    return hosts
 
 
 def comprehensive_nmap(hosts: list[str], out: Path) -> Path | None:
@@ -290,7 +290,7 @@ def comprehensive_nmap(hosts: list[str], out: Path) -> Path | None:
     if not yes_no("Запустить полный TCP port scan всех найденных узлов?", False):
         return None
     normal = out / "nmap_comprehensive.txt"
-    xml = out / "nmap_comprehensive.xml"
+    xml = out / "nmap_comprehensive_xml.txt"
     command = ["nmap", "-n", "-sV", "--version-light", "-O", "--osscan-limit",
                "-p-", "-T3", "--reason", "-oN", str(normal), "-oX", str(xml), *hosts]
     rc = run_to_file(command, out / "nmap_comprehensive_console.txt", timeout=21600)
@@ -392,7 +392,7 @@ def metasploit_checks(records: list[dict], out: Path):
         lines.extend([f"use {module}", f"set RHOSTS {host}", f"set RPORT {port}",
                       "set THREADS 4", "run", "back"])
     lines.extend(["spool off", "exit"])
-    resource = out / "metasploit_auxiliary.rc"
+    resource = out / "metasploit_auxiliary_resource.txt"
     resource.write_text("\n".join(lines) + "\n", encoding="utf-8")
     rc = run_to_file(["msfconsole", "-q", "-r", str(resource)],
                      out / "metasploit_launcher.txt", timeout=3600)
