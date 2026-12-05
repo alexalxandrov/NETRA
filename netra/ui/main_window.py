@@ -445,6 +445,19 @@ class MainWindow(QMainWindow):
             return
         self._run_command("tshark", ["-D"], "interfaces")
 
+    def _process_error(self, proc, mode, error):
+        self._log(f"[{mode.upper()}] Process error: {proc.errorString()}", "error")
+        if error == QProcess.ProcessError.FailedToStart:
+            if mode in ("capture", "offline"):
+                self.capture_active = False
+                self.start_button.setEnabled(True)
+                self.stop_button.setEnabled(False)
+                self.capture_progress.setVisible(False)
+                self.live_label.setText(self.t("live_idle"))
+            if mode == "nmap":
+                self.scan_progress.setVisible(False)
+                self.scan_progress.setValue(0)
+
     def _run_command(self, program, args, mode):
         if self.scan and self.scan.state() != QProcess.ProcessState.NotRunning:
             self._log("Another process is already running.", "warning")
@@ -456,6 +469,7 @@ class MainWindow(QMainWindow):
         proc.readyReadStandardOutput.connect(lambda p=proc, m=mode: self._process_output(p, m, False))
         proc.readyReadStandardError.connect(lambda p=proc, m=mode: self._process_output(p, m, True))
         proc.finished.connect(lambda code, status, p=proc, m=mode: self._process_finished(p, m, code))
+        proc.errorOccurred.connect(lambda error, p=proc, m=mode: self._process_error(p, m, error))
         self.scan = proc
         self._log("$ " + program + " " + " ".join(args), "info")
         proc.start()
@@ -563,7 +577,7 @@ class MainWindow(QMainWindow):
         self.capture.readyReadStandardError.connect(
             lambda: self._process_output(self.capture, "capture", True))
         self.capture.errorOccurred.connect(
-            lambda error: self._log(f"[CAPTURE] TShark process error: {error}", "error"))
+            lambda error: self._process_error(self.capture, "capture", error))
         self.capture.finished.connect(
             lambda code, status: self._process_finished(self.capture, "capture", code))
         self.capture.start()
