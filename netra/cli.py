@@ -48,14 +48,25 @@ class Tee:
 
 def banner():
     print(f"""{CYAN}{BOLD}
- _   _ _____ _____ ____      _
-| \\ | | ____|_   _|  _ \\    / \\
-|  \\| |  _|   | | | |_) |  / _ \\
-| |\\  | |___  | | |  _ <  / ___ \\
-|_| \\_|_____| |_| |_| \\_\\/_/   \\_\\
-{RESET}{DIM}NETWORK ENVIRONMENT TRACKING & RECONNAISSANCE ARCHIVE{RESET}
-{BLUE}Terminal Operations Suite  ·  v{VERSION}{RESET}
+╔══════════════════════════════════════════════════════════════════════════╗
+║  NETRA  //  FIELD NETWORK OBSERVATORY                                   ║
+║  NETWORK ENVIRONMENT TRACKING & RECONNAISSANCE ARCHIVE                  ║
+║  TERMINAL CONTROL PLANE  ·  v{VERSION:<8}                                  ║
+╚══════════════════════════════════════════════════════════════════════════╝
+{RESET}{DIM}CAPTURE  /  DPI  /  ASSET DISCOVERY  /  SERVICE AUDIT  /  EVIDENCE{RESET}
 """)
+
+
+def panel(title: str, rows: list[str]):
+    width = min(112, max(76, max((len(row) for row in rows), default=0) + 4))
+    print(f"{CYAN}┏{'━' * (width - 2)}┓{RESET}")
+    heading = f"  {title}"
+    print(f"{CYAN}┃{BOLD}{heading:<{width - 2}}{RESET}{CYAN}┃{RESET}")
+    print(f"{CYAN}┣{'━' * (width - 2)}┫{RESET}")
+    for row in rows:
+        clipped = row if len(row) <= width - 4 else row[:width - 7] + "..."
+        print(f"{CYAN}┃{RESET}  {clipped:<{width - 4}}  {CYAN}┃{RESET}")
+    print(f"{CYAN}┗{'━' * (width - 2)}┛{RESET}")
 
 
 def section(title: str):
@@ -707,6 +718,13 @@ def main(argv: list[str] | None = None) -> int:
         f"доступно: {GREEN}{tool_inventory['available']}{RESET} | "
         f"не установлено: {YELLOW}{tool_inventory['missing']}{RESET}"
     )
+    panel("ACTIVE OPERATION", [
+        f"VERSION   : NETRA {VERSION}",
+        f"INTERFACE : {interface}",
+        f"MODE      : {'WI-FI MONITOR AUTO' if monitor else 'NETWORK CAPTURE'}",
+        f"DURATION  : {minutes} minute(s)",
+        f"OUTPUT    : {out}",
+    ])
     print(f"  Полный список: {out / 'tool_inventory.txt'}")
     diagnostic_results = run_system_diagnostics(out, interface)
     print(
