@@ -65,7 +65,7 @@ def panel(title: str, rows: list[str]):
     print(f"{CYAN}┣{'━' * (width - 2)}┫{RESET}")
     for row in rows:
         clipped = row if len(row) <= width - 4 else row[:width - 7] + "..."
-        print(f"{CYAN}┃{RESET}  {clipped:<{width - 4}}  {CYAN}┃{RESET}")
+        print(f"{CYAN}┃{RESET}  {clipped:<{width - 4}}{CYAN}┃{RESET}")
     print(f"{CYAN}┗{'━' * (width - 2)}┛{RESET}")
 
 
