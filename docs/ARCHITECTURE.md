@@ -33,7 +33,7 @@
 
 ## Capture
 
-NETRA uses one TShark process with `-w`, `-P` and `-T fields`: it writes original PCAPNG packets while emitting decoded fields to stdout. A CI integration test verifies that this combination both preserves a PCAPNG file and emits the requested fields. TShark output is buffered across QProcess chunks before parsing. SQLite writes are batched to avoid a transaction per packet.
+NETRA uses one TShark process with `-w`, `-P` and `-T fields`: it writes original PCAPNG packets while emitting decoded fields to stdout. A CI integration test verifies that this combination both preserves a PCAPNG file and emits the requested fields. TShark output is buffered across QProcess chunks before parsing. A configurable ring buffer (default 10 files × 100 MB) caps local capture growth and rotates older files. SQLite writes are batched to avoid a transaction per packet.
 
 ## Wi-Fi
 
