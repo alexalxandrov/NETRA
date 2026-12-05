@@ -465,7 +465,7 @@ def run_supplemental_checks(
         if input("Запустить дополнительное обнаружение в уже подтверждённом локальном диапазоне? [y/N]: ").strip().lower() in {"y", "yes", "д", "да"}:
             if "fping" in discovery_tools:
                 run_logged_command(
-                    ["fping", "-a", "-q", "-g", target],
+                    ["fping", "-a", "-g", target],
                     out / "fping_alive_hosts.txt", timeout=900,
                     label=f"fping_local_scope:{target}",
                 )
