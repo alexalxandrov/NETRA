@@ -48,7 +48,7 @@ After host discovery NETRA asks whether to focus on one device. A discovered IP 
 
 ## Decryption
 
-TLS decryption is attempted only when an operator supplies an existing NSS/Wireshark key-log file. Wi-Fi WPA/WPA2 Personal decryption is available only in monitor mode with an operator-supplied SSID/passphrase and a suitable captured four-way handshake. The passphrase is placed in a short-lived mode-0600 Wireshark profile, not in command arguments, reports, SQLite or the session folder; the temporary profile is removed when the run closes. No handshake is forced with deauthentication. WPA3 personal traffic needs a connection-specific PMK; a passphrase alone is not sufficient. HTTPS/TLS without applicable session secrets remains encrypted.
+TLS decryption is attempted only when an operator supplies an existing NSS/Wireshark key-log file. Wi-Fi WPA/WPA2 Personal decryption is available only in monitor mode with an operator-supplied SSID/passphrase and a suitable captured four-way handshake. NETRA derives the WPA-Personal PSK locally and stores only that 256-bit key in a short-lived mode-0600 Wireshark profile, not the passphrase itself. The key is not placed in command arguments, reports, SQLite or the session folder; the temporary profile is removed when the run closes. No handshake is forced with deauthentication. WPA3 personal traffic needs a connection-specific PMK; a passphrase alone is not sufficient. HTTPS/TLS without applicable session secrets remains encrypted.
 
 ## Live tool output
 
