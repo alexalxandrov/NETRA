@@ -13,47 +13,120 @@ from .targets import validate_target
 from .decryption import tshark_decryption_options
 
 
-def choose_analysis_targets(
+def render_asset_selection(
     discovered_hosts: Iterable[str],
-    ask_yes_no,
-    ask_input=input,
-) -> tuple[list[str], bool]:
-    """Ask whether to focus one device; blank IP means all discovered devices.
-
-    Returns (targets, focus_enabled). An explicit IP is accepted only if it was
-    discovered in the current authorized host inventory.
-    """
+    service_records: Iterable[dict] = (),
+) -> list[str]:
+    """Print a compact cyber-terminal inventory and return its ordered IP list."""
     hosts = sorted(
         {str(ipaddress.ip_address(host)) for host in discovered_hosts},
         key=lambda value: (ipaddress.ip_address(value).version,
                            int(ipaddress.ip_address(value))),
     )
-    if not ask_yes_no(
-        "Выбрать конкретное обнаруженное устройство для полного TCP-сканирования 1–65535 "
-        "и отдельного выбора UDP-профиля?"
-    ):
-        return hosts, False
+    details = {
+        str(item.get("address")): item
+        for item in service_records
+        if item.get("address")
+    }
+    green, cyan, amber, reset = (
+        "\\033[92m", "\\033[96m", "\\033[93m", "\\033[0m"
+    )
+    print()
+    print(f"{cyan}╔══════════════════════════════════════════════════════════════════════════════════════╗")
+    print(f"║  NETRA // DISCOVERED ASSET GRID                                      {len(hosts):>3} HOSTS  ║")
+    print(f"╚══════════════════════════════════════════════════════════════════════════════════════╝{reset}")
+    print(f"{green} ID  IP ADDRESS        HOSTNAME                 MAC / VENDOR         OPEN SERVICES{reset}")
+    print(" ──  ───────────────── ──────────────────────── ──────────────────── ─────────────────────────")
+    for index, address in enumerate(hosts, 1):
+        item = details.get(address, {})
+        hostname = str(item.get("hostname") or "—")[:24]
+        mac = str(item.get("mac") or "—")[:17]
+        vendor = str(item.get("vendor") or "")
+        mac_vendor = (mac + (" / " + vendor if vendor else ""))[:20]
+        services = [
+            f"{service.get('protocol','tcp')}/{service.get('port')}"
+            for service in item.get("services", [])
+            if service.get("state") == "open"
+        ]
+        service_text = ", ".join(services[:4]) or "не определены"
+        if len(services) > 4:
+            service_text += f" +{len(services)-4}"
+        print(
+            f" {amber}{index:>2}{reset}  {green}{address:<17}{reset} "
+            f"{hostname:<24} {mac_vendor:<20} {service_text}"
+        )
+    print()
+    print(" Выбор: ALL / A — все найденные узлы | 1,3,5 — несколько | 2-6 — диапазон")
+    print("       NONE / N — только быстрое обнаружение, без полного TCP/UDP аудита")
+    return hosts
+
+
+def parse_asset_selection(raw: str, hosts: list[str]) -> list[str] | None:
+    """Parse all/none, comma-separated indices and ranges. None means invalid."""
+    value = raw.strip().lower()
+    if value in {"all", "a", "*", "все", "всё"}:
+        return list(hosts)
+    if value in {"none", "n", "нет", "skip", "пропустить"}:
+        return []
+    if not value:
+        return None
+
+    selected_indices: set[int] = set()
+    try:
+        for part in value.replace(" ", "").split(","):
+            if not part:
+                return None
+            if "-" in part:
+                left, right = part.split("-", 1)
+                first, last = int(left), int(right)
+                if first < 1 or last < first or last > len(hosts):
+                    return None
+                selected_indices.update(range(first, last + 1))
+            else:
+                index = int(part)
+                if index < 1 or index > len(hosts):
+                    return None
+                selected_indices.add(index)
+    except ValueError:
+        return None
+    return [hosts[index - 1] for index in sorted(selected_indices)]
+
+
+def choose_analysis_targets(
+    discovered_hosts: Iterable[str],
+    ask_input=input,
+    service_records: Iterable[dict] = (),
+) -> tuple[list[str], bool]:
+    """Show all discovered devices and select one, several, all or none.
+
+    Returns (targets, full_scan_enabled). The selection can only contain IPs
+    discovered in the current approved local-network inventory.
+    """
+    hosts = render_asset_selection(discovered_hosts, service_records)
+    if not hosts:
+        print("NETRA: активные устройства не обнаружены; расширенный аудит пропущен.")
+        return [], False
 
     while True:
-        raw = ask_input(
-            "Введите IP одного обнаруженного устройства (Enter — ВСЕ устройства; это дольше): "
-        ).strip()
-        if not raw:
-            return hosts, True
         try:
-            target = validate_target(raw)
-            address = ipaddress.ip_address(target)
-        except ValueError:
-            print("Введите корректный одиночный IP-адрес; CIDR здесь не принимается.")
+            raw = ask_input("NETRA // выбрать узлы для полного TCP/UDP аудита: ").strip()
+        except EOFError as exc:
+            raise RuntimeError("Не получен выбор устройств для расширенного аудита.") from exc
+        selected = parse_asset_selection(raw, hosts)
+        if selected is None:
+            print(
+                f"Неверный выбор. Используйте ALL, NONE, номера от 1 до {len(hosts)} "
+                "или диапазон вроде 2-5."
+            )
             continue
-        if "/" in target:
-            print("Нужен один IP-адрес, не подсеть.")
-            continue
-        if target not in hosts:
-            print("Этот IP не найден среди устройств текущего обнаружения. "
-                  "Сначала проверьте область сканирования.")
-            continue
-        return [target], True
+        if not selected:
+            print("Расширенный аудит не выбран; останется быстрая инвентаризация.")
+            return [], False
+        print(f"{green if False else ''}", end="") if False else None
+        print(f"NETRA // выбрано узлов для расширенного аудита: {len(selected)}")
+        for address in selected:
+            print(f"  [TARGET] {address}")
+        return selected, True
 
 
 def packet_display_filter(address: str) -> str:
