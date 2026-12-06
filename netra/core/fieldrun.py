@@ -106,6 +106,11 @@ class Report:
             self.stream.write(value)
             self.stream.flush()
 
+    def write_live(self, value: str) -> None:
+        """Write a structured summary to the report and mirror it to the terminal."""
+        self.write(value)
+        print(value, flush=True)
+
     def section(self, title: str) -> None:
         translations = {
             "NETRA FIELD SESSION": "СЕАНС NETRA",
@@ -1329,14 +1334,14 @@ def render_nmap_scan_summary(
             f"{protocol.upper()} — {state_ru.get(state, state)}: {count}"
             for (protocol, state), count in sorted(counts.items())
         ) or "сведения о состояниях портов отсутствуют"
-        report.write(f"{label} — {host['address']}: {state_text}")
+        report.write_live(f"{label} — {host['address']}: {state_text}")
         for item in host.get("extra_port_states", []):
             protocol = str(item.get("protocol") or "unknown").upper()
             state = state_ru.get(str(item.get("state") or "unknown"), str(item.get("state") or "unknown"))
             for reason in item.get("reasons", []):
                 port_list = str(reason.get("ports") or "").strip()
                 if port_list:
-                    report.write(
+                    report.write_live(
                         f"  {protocol} PORT LIST [{state}; count={reason.get('count', 0)}; "
                         f"reason={reason.get('reason') or 'не указана'}]: {port_list}"
                     )
@@ -1353,7 +1358,7 @@ def render_nmap_scan_summary(
                     str(service.get("version") or ""), str(service.get("extrainfo") or ""),
                 ) if value
             ) or "служба не идентифицирована"
-            report.write(
+            report.write_live(
                 f"  {service.get('protocol', 'tcp')}/{service.get('port')} "
                 f"[{state_ru.get(state, state)}; причина={service.get('reason') or 'не указана'}] — {detail}"
             )
@@ -2141,7 +2146,8 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         if focused_mode:
             report.write(
                 "Дополнительные full TCP/UDP sweep пропущены: для выбранных устройств "
-                "они уже выполнены на полном TCP-диапазоне и UDP top-100."
+                "уже выполнены полный TCP 1–65535 и UDP-профиль, выбранный оператором "
+                "(top-100 или полный диапазон 1–65535)."
             )
             extended_records = []
         else:
