@@ -87,6 +87,7 @@ class PacketAccumulator:
         # Keep a bounded top-flow candidate set so long captures do not grow
         # memory linearly with every new 5-tuple.
         self.flows: dict[tuple, list[int]] = {}
+        self.flow_tracking_truncated = False
         self.packet_count = 0
         self.byte_count = 0
 
@@ -108,6 +109,8 @@ class PacketAccumulator:
             self.flows[flow_key][1] += length
         elif len(self.flows) < 10000:
             self.flows[flow_key] = [1, length]
+        else:
+            self.flow_tracking_truncated = True
         for address in (src, dst):
             try:
                 ipaddress.ip_address(address)
@@ -136,6 +139,7 @@ class PacketAccumulator:
             "protocols": self.protocols.most_common(30),
             "classes": self.classes.most_common(),
             "class_bytes": self.class_bytes.most_common(),
+            "flow_tracking_truncated": self.flow_tracking_truncated,
             "hosts": self.hosts.most_common(100),
             "top_flows": [
                 {
@@ -258,6 +262,12 @@ def render_intelligence(report, summary: dict, findings: list[dict]) -> None:
     report.write("Байты по категориям:")
     for name, count in summary.get("class_bytes", []):
         report.write(f"  {name}: {count} байт")
+    if summary.get("flow_tracking_truncated"):
+        report.write(
+            "Внимание: достигнут лимит 10000 уникальных потоков; "
+            "счётчики по уже сохранённым потокам продолжают обновляться, "
+            "но новые уникальные потоки не включаются в top-flow таблицу."
+        )
     report.write("Наиболее объёмные сетевые потоки (до 30):")
     for item in summary.get("top_flows", []):
         report.write(
