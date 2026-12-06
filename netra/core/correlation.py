@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .vendor import OUIResolver, normalize_mac
+from .fingerprint import analyze_device_profile
 
 
 def _safe(value, limit=180):
@@ -123,10 +124,7 @@ def correlate_evidence(
 
     # Add devices even when no scan IP exists. OUI alone is vendor evidence, not a model ID.
     for p in profiles.values():
-        services = p["services"]
-        p["type_guess"], p["type_confidence"] = _device_kind(
-            services, list(p["hostnames"]) + list(p["os"]) + list(p["hardware_facts"])
-        )
+        p.update(analyze_device_profile(p))
         if p["hardware_facts"]:
             p["evidence"].add("Обнаружены аппаратные/сетевые протокольные атрибуты")
         p["roles"] = sorted(p["roles"])
