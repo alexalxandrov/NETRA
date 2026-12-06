@@ -8,6 +8,11 @@ import re
 _MAC = re.compile(r"^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
 
 
+def _terminal_safe(value: object, limit: int = 120) -> str:
+    text = str(value if value is not None else "").replace("\r", " ").replace("\n", " ")
+    return "".join(char if char.isprintable() else " " for char in text).strip()[:limit]
+
+
 def _integer(value: str) -> int | None:
     try:
         return int(value.strip())
@@ -137,10 +142,10 @@ def select_captured_network(
     print("╚══════════════════════════════════════════════════════════════════════════════╝\033[0m")
     print(f" {'#':>2} {'SSID':<22} {'BSSID':<17} {'CH':>3} {'dBm':>5} {'SECURITY':<20} CLIENTS")
     for index, network in enumerate(networks, 1):
-        security = network["security"] or "UNKNOWN"
+        security = _terminal_safe(network.get("security") or "UNKNOWN", 20)
         signal = network["signal_dbm"]
         signal_text = str(signal) if signal is not None else "?"
-        ssid = network["ssid"] or "<hidden>"
+        ssid = _terminal_safe(network.get("ssid") or "<hidden>", 22)
         print(
             f" {index:>2} {ssid[:22]:<22} {network['bssid']:<17} "
             f"{str(network['channel'] or '?'):>3} {signal_text:>5} "
@@ -159,14 +164,14 @@ def select_captured_network(
             if 1 <= index <= len(networks):
                 selected = networks[index - 1]
                 print(
-                    f"\nSELECTED AP: {selected['ssid'] or '<hidden>'} "
-                    f"| {selected['bssid']} | {selected['security']}"
+                    f"\nSELECTED AP: {_terminal_safe(selected.get('ssid') or '<hidden>', 64)} "
+                    f"| {selected['bssid']} | {_terminal_safe(selected.get('security') or 'UNKNOWN', 40)}"
                 )
                 clients = selected.get("clients", [])
                 if clients:
                     print("  OBSERVED CLIENTS:")
                     for client in clients[:40]:
-                        probed = ", ".join(client.get("probed_ssids", [])) or "—"
+                        probed = _terminal_safe(", ".join(client.get("probed_ssids", [])) or "—", 120)
                         signal = client.get("signal_dbm")
                         print(
                             f"    {client['mac']} | "
