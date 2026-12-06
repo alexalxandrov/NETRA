@@ -746,65 +746,80 @@ def capture_network(report: Report, interface: str, seconds: int | None, pcap: P
 
 
 def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: Path) -> int:
+    """Capture Wi-Fi passively and always try to restore the adapter on exit."""
     if not shutil.which("airmon-ng") or not shutil.which("airodump-ng"):
         report.write("Monitor mode unavailable: install aircrack-ng.")
         return 127
     if not yes_no(f"Переключить {interface} в monitor mode? Wi-Fi временно отключится."):
         report.write("Monitor mode was declined.")
         return 130
+
     before = _monitor_interfaces()
     nm_active = _probe_text(["systemctl", "is-active", "NetworkManager"]) == "active"
     radio = _probe_text(["nmcli", "-t", "-f", "WIFI", "radio"]) or "enabled"
     connection = _probe_text(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", interface])
     if connection in {"", "--"}:
         connection = ""
+
+    rc = 1
+    monitor_if = ""
     with tempfile.TemporaryDirectory(prefix="netra-wireless-", dir=pcap.parent) as tmp:
         work = Path(tmp)
-        start_rc = report.stream_command(
-            "Enable monitor mode", _privileged(["airmon-ng", "start", interface]), timeout=90,
-        )
-        monitor_if = _detect_monitor(before, interface)
-        if start_rc or not monitor_if:
-            report.write("Monitor mode startup incomplete; rollback requested.")
-            report.stream_command(
-                "Rollback monitor-mode startup",
-                _privileged(["airmon-ng", "stop", monitor_if or interface]), timeout=90,
+        try:
+            start_rc = report.stream_command(
+                "Enable monitor mode", _privileged(["airmon-ng", "start", interface]), timeout=90,
             )
+            monitor_if = _detect_monitor(before, interface)
+            if start_rc or not monitor_if:
+                report.write("Monitor mode startup incomplete; rollback requested.")
+                rc = start_rc or 1
+                return rc
+
+            prefix = work / "survey"
+            rc = report.stream_command(
+                "Passive Wi-Fi channel survey",
+                _privileged([
+                    "airodump-ng", "--band", "abg", "--write", str(prefix),
+                    "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if,
+                ]),
+                timeout=seconds + 45 if seconds is not None else None,
+                interrupt_on_timeout=True,
+                disk_guard_path=pcap.parent,
+            )
+            for path in sorted(work.glob("survey-*.csv")):
+                report.section(f"PASSIVE WI-FI INVENTORY — {path.name}")
+                report.write(path.read_text(encoding="utf-8", errors="replace"))
+            for path in sorted(work.glob("survey-*.netxml")):
+                report.section(f"PASSIVE WI-FI NETXML — {path.name}")
+                report.write(path.read_text(encoding="utf-8", errors="replace"))
+            caps = sorted(work.glob("survey-*.cap"))
+            if caps:
+                converted = report.stream_command(
+                    "Convert 802.11 capture to final PCAPNG",
+                    ["tshark", "-n", "-r", str(caps[0]), "-w", str(pcap)], timeout=1800,
+                    disk_guard_path=pcap.parent,
+                )
+                if converted:
+                    rc = converted
+            else:
+                report.write("No airodump-ng capture file was produced.")
+                rc = rc or 1
+        except KeyboardInterrupt:
+            report.write("Operator interrupted Wi-Fi survey; cleanup and adapter restoration requested.")
+            rc = 130
+        finally:
+            current = _monitor_interfaces()
+            if not monitor_if:
+                created = sorted(current - before)
+                monitor_if = interface if interface in current else (created[0] if created else "")
+            if monitor_if:
+                report.stream_command(
+                    "Stop monitor mode",
+                    _privileged(["airmon-ng", "stop", monitor_if]),
+                    timeout=90,
+                )
             restore_wifi(report, interface, radio, connection, nm_active)
-            return start_rc or 1
-        prefix = work / "survey"
-        rc = report.stream_command(
-            "Passive Wi-Fi channel survey",
-            _privileged([
-                "airodump-ng", "--band", "abg", "--write", str(prefix),
-                "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if,
-            ]),
-            timeout=seconds + 45 if seconds is not None else None,
-            interrupt_on_timeout=True,
-            disk_guard_path=pcap.parent,
-        )
-        for path in sorted(work.glob("survey-*.csv")):
-            report.section(f"PASSIVE WI-FI INVENTORY — {path.name}")
-            report.write(path.read_text(encoding="utf-8", errors="replace"))
-        for path in sorted(work.glob("survey-*.netxml")):
-            report.section(f"PASSIVE WI-FI NETXML — {path.name}")
-            report.write(path.read_text(encoding="utf-8", errors="replace"))
-        caps = sorted(work.glob("survey-*.cap"))
-        if caps:
-            converted = report.stream_command(
-                "Convert 802.11 capture to final PCAPNG",
-                ["tshark", "-n", "-r", str(caps[0]), "-w", str(pcap)], timeout=1800,
-            )
-            if converted:
-                rc = converted
-        else:
-            report.write("No airodump-ng capture file was produced.")
-            rc = rc or 1
-        report.stream_command(
-            "Stop monitor mode", _privileged(["airmon-ng", "stop", monitor_if]), timeout=90,
-        )
-        restore_wifi(report, interface, radio, connection, nm_active)
-        return rc
+    return rc
 
 
 def _privileged(command: list[str]) -> list[str]:
