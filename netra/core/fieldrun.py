@@ -1439,10 +1439,18 @@ def persist_scan_results(
             ],
         })
     try:
+        deltas = store.compare_inventory(normalized)
+        for finding in deltas:
+            subject = str(finding.get("evidence", "")).split(":", 1)[0]
+            store.record_finding(run_tag, subject, finding)
+            report.write(
+                f"[BASELINE/{finding['severity'].upper()}] {finding['title']}: "
+                f"{finding['evidence']} | {finding['recommendation']}"
+            )
         result = store.record_nmap_results(target, kind, normalized, exit_code, started)
         report.write(
             f"SQLite: сохранён результат {kind}: {result['hosts']} узлов, "
-            f"{result['services']} служб."
+            f"{result['services']} служб; изменений baseline={len(deltas)}."
         )
     except Exception as exc:
         report.write(f"SQLite scan persistence error: {type(exc).__name__}: {exc}")
