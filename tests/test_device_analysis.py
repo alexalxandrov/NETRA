@@ -65,7 +65,7 @@ def test_asset_selector_none_keeps_quick_inventory_only(capsys):
         lambda prompt: "none",
     )
     assert hosts == []
-    assert focused is False
+    assert focused is True  # explicit NONE blocks the later all-host extended-scan fallback
     assert "только быстрое обнаружение" in capsys.readouterr().out
 
 def test_packet_filter_matches_both_directions_for_ipv4_and_ipv6():
