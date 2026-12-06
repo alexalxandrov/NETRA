@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import csv
+import hashlib
 import os
 import tempfile
 from urllib.parse import quote
@@ -46,8 +47,12 @@ class TsharkDecryptionProfile:
         key_table = config / "80211_keys"
         with key_table.open("w", encoding="utf-8", newline="") as stream:
             writer = csv.writer(stream, quoting=csv.QUOTE_ALL, lineterminator="\n")
-            encoded = f"{quote(passphrase, safe='')}:{quote(ssid, safe='')}"
-            writer.writerow(["wpa-pwd", encoded])
+            # Derive the 256-bit WPA-Personal PSK locally. The profile contains
+            # only the derived key, never the passphrase itself.
+            psk = hashlib.pbkdf2_hmac(
+                "sha1", passphrase.encode("utf-8"), ssid.encode("utf-8"), 4096, 32
+            )
+            writer.writerow(["wpa-psk", psk.hex()])
         key_table.chmod(0o600)
         self.env = os.environ.copy()
         self.env["XDG_CONFIG_HOME"] = str(root)
@@ -64,13 +69,13 @@ def tshark_decryption_options(
     wifi_credentials: tuple[str, str] | None = None,
 ) -> list[str]:
     options: list[str] = []
+    if wifi_credentials is not None:
+        options.extend(["-C", "NETRA"])
     if tls_keylog is not None:
         if not tls_keylog.is_file():
             raise ValueError("TLS key log must be an existing regular file")
         options.extend(["-o", f"tls.keylog_file:{tls_keylog}"])
         options.extend(["-o", "tcp.desegment_tcp_streams:TRUE"])
-    if wifi_credentials is not None:
-        options.extend(["-C", "NETRA"])
     return options
 
 
