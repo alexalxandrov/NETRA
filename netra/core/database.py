@@ -46,7 +46,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS packets (
                 id INTEGER PRIMARY KEY, ts TEXT NOT NULL, number INTEGER,
                 src TEXT, dst TEXT, protocol TEXT, length INTEGER,
-                info TEXT, source_file TEXT, src_port INTEGER, dst_port INTEGER
+                info TEXT, source_file TEXT, src_port INTEGER, dst_port INTEGER,
+                dns_names TEXT NOT NULL DEFAULT '[]', tls_names TEXT NOT NULL DEFAULT '[]',
+                category TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL,
@@ -79,6 +81,21 @@ class Store:
             CREATE INDEX IF NOT EXISTS idx_packets_src ON packets(src);
             CREATE INDEX IF NOT EXISTS idx_packets_dst ON packets(dst);
             CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(last_seen);
+            CREATE TABLE IF NOT EXISTS assessments (
+                run_tag TEXT PRIMARY KEY, started_at TEXT NOT NULL,
+                completed_at TEXT, interface TEXT NOT NULL DEFAULT '',
+                scopes TEXT NOT NULL DEFAULT '[]', capture_path TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'running'
+            );
+            CREATE TABLE IF NOT EXISTS findings (
+                id INTEGER PRIMARY KEY, run_tag TEXT NOT NULL,
+                ts TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL, severity TEXT NOT NULL,
+                title TEXT NOT NULL, confidence TEXT NOT NULL,
+                evidence TEXT NOT NULL, recommendation TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_findings_run ON findings(run_tag);
+            CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
             CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
             """)
             # Forward-compatible migration for databases created by early NETRA builds.
@@ -87,9 +104,64 @@ class Store:
                 db.execute("ALTER TABLE packets ADD COLUMN src_port INTEGER")
             if "dst_port" not in packet_columns:
                 db.execute("ALTER TABLE packets ADD COLUMN dst_port INTEGER")
+            for column, declaration in (
+                ("dns_names", "TEXT NOT NULL DEFAULT '[]'"),
+                ("tls_names", "TEXT NOT NULL DEFAULT '[]'"),
+                ("category", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in packet_columns:
+                    db.execute(f"ALTER TABLE packets ADD COLUMN {column} {declaration}")
             device_columns = {row["name"] for row in db.execute("PRAGMA table_info(devices)")}
             if "os_guess" not in device_columns:
                 db.execute("ALTER TABLE devices ADD COLUMN os_guess TEXT")
+
+    def start_assessment(self, run_tag: str, interface: str, scopes: list[str], capture_path: str):
+        import json
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            db.execute(
+                """INSERT OR REPLACE INTO assessments
+                   (run_tag,started_at,completed_at,interface,scopes,capture_path,status)
+                   VALUES(?,?,NULL,?,?,?,'running')""",
+                (run_tag, now, interface, json.dumps(scopes), capture_path),
+            )
+
+    def finish_assessment(self, run_tag: str, status: str = "completed"):
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            db.execute(
+                "UPDATE assessments SET completed_at=?,status=? WHERE run_tag=?",
+                (now, status, run_tag),
+            )
+
+    def record_finding(self, run_tag: str, subject: str, finding: dict):
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO findings
+                   (run_tag,ts,subject,category,severity,title,confidence,evidence,recommendation)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (run_tag, now, subject, finding.get("category", "general"),
+                 finding.get("severity", "info"), finding.get("title", ""),
+                 finding.get("confidence", ""), finding.get("evidence", ""),
+                 finding.get("recommendation", "")),
+            )
+
+    def findings(self, run_tag: str | None = None, limit: int = 1000):
+        with self.connect() as db:
+            if run_tag is None:
+                return db.execute(
+                    "SELECT * FROM findings ORDER BY id DESC LIMIT ?", (limit,)
+                ).fetchall()
+            return db.execute(
+                "SELECT * FROM findings WHERE run_tag=? ORDER BY id", (run_tag,)
+            ).fetchall()
+
+    def assessments(self, limit: int = 100):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT * FROM assessments ORDER BY started_at DESC LIMIT ?", (limit,)
+            ).fetchall()
 
     def event(self, kind: str, summary: str, severity: str = "info", details: str = "{}"):
         now = datetime.now(timezone.utc).isoformat()
@@ -114,8 +186,12 @@ class Store:
             length = max(0, int(row.get("length") or 0))
             sp = row.get("src_port") if row.get("src_port") is not None else -1
             dp = row.get("dst_port") if row.get("dst_port") is not None else -1
+            import json
             packets.append((stamp, row.get("number"), src, dst, protocol, length,
-                            row.get("info", ""), row.get("source_file", ""), sp, dp))
+                            row.get("info", ""), row.get("source_file", ""), sp, dp,
+                            json.dumps(row.get("dns_names", []), ensure_ascii=False),
+                            json.dumps(row.get("tls_names", []), ensure_ascii=False),
+                            row.get("category", "")))
             for address in (src, dst):
                 if not address:
                     continue
@@ -136,8 +212,9 @@ class Store:
                 state[3] += length
         with self.connect() as db:
             db.executemany("""INSERT INTO packets
-                (ts,number,src,dst,protocol,length,info,source_file,src_port,dst_port)
-                VALUES(?,?,?,?,?,?,?,?,?,?)""", packets)
+                (ts,number,src,dst,protocol,length,info,source_file,src_port,dst_port,
+                 dns_names,tls_names,category)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", packets)
             db.executemany("""INSERT INTO devices(address,mac,first_seen,last_seen,source)
                 VALUES(?,?,?,?, 'passive') ON CONFLICT(address) DO UPDATE SET
                 mac=CASE WHEN excluded.mac='' THEN devices.mac ELSE excluded.mac END,
