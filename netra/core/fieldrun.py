@@ -739,7 +739,10 @@ def capture_network(report: Report, interface: str, seconds: int | None, pcap: P
         timeout = None
         print(f"Capture: {interface} until Ctrl+C (no artificial runtime limit)")
     command.extend(["-w", str(pcap)])
-    return report.stream_command("TShark live capture", command, timeout=timeout)
+    return report.stream_command(
+        "TShark live capture", command, timeout=timeout,
+        disk_guard_path=pcap.parent,
+    )
 
 
 def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: Path) -> int:
@@ -755,7 +758,7 @@ def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: P
     connection = _probe_text(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", interface])
     if connection in {"", "--"}:
         connection = ""
-    with tempfile.TemporaryDirectory(prefix="netra-wireless-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="netra-wireless-", dir=pcap.parent) as tmp:
         work = Path(tmp)
         start_rc = report.stream_command(
             "Enable monitor mode", _privileged(["airmon-ng", "start", interface]), timeout=90,
@@ -778,6 +781,7 @@ def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: P
             ]),
             timeout=seconds + 45 if seconds is not None else None,
             interrupt_on_timeout=True,
+            disk_guard_path=pcap.parent,
         )
         for path in sorted(work.glob("survey-*.csv")):
             report.section(f"PASSIVE WI-FI INVENTORY — {path.name}")
