@@ -148,6 +148,15 @@ def summarize_packet_activity(row: dict) -> str | None:
     """Describe observable application actions without exposing credentials or payload bodies."""
     source = _safe_text(row.get("src") or row.get("wlan_sa") or row.get("src_mac"), 80)
     destination = _safe_text(row.get("dst") or row.get("wlan_da") or row.get("dst_mac"), 80)
+    stack = str(row.get("protocol_stack") or "").lower().split(":")
+    if row.get("protocol") == "ssdp" or "ssdp" in stack:
+        method = _safe_text(", ".join(row.get("http_methods") or []), 60)
+        target = _safe_text(", ".join(row.get("http_uris") or []), 100)
+        info = _safe_text(row.get("info") or "", 120)
+        observed = method or (info.split(" ", 1)[0] if info else "SSDP")
+        return f"UPnP/SSDP: {source} {observed} {target}".strip()
+    if "llmnr" in stack and row.get("dns_names"):
+        return f"LLMNR: {source} запросил локальное имя {_safe_text(', '.join(row['dns_names']), 180)}"
     if row.get("http_methods"):
         method = _safe_text(row["http_methods"][0], 20)
         host = _safe_text((row.get("http_hosts") or ["?"])[0], 120)
@@ -161,9 +170,6 @@ def summarize_packet_activity(row: dict) -> str | None:
             return f"DNS: сервер {source} отправил ответ для {name}{suffix}"
         suffix = f"; ответ в кадре: {answers}" if answers else ""
         return f"DNS: клиент {source} запросил {name}{suffix}"
-    stack = str(row.get("protocol_stack") or "").lower().split(":")
-    if "llmnr" in stack and row.get("dns_names"):
-        return f"LLMNR: {source} запросил локальное имя {_safe_text(', '.join(row['dns_names']), 180)}"
     if row.get("nbns_names"):
         return f"NetBIOS: {source} запросил локальное имя {_safe_text(', '.join(row['nbns_names']), 180)}"
     if row.get("dhcp_hostnames") or row.get("dhcp_message_types"):
@@ -189,12 +195,6 @@ def summarize_packet_activity(row: dict) -> str | None:
             else:
                 commands.append(names.get(code, f"SMB2 command {code}"))
         return f"SMB2: {source} -> {destination}; операция {', '.join(commands)}"
-    if row.get("protocol") == "ssdp" or "ssdp" in str(row.get("protocol_stack") or "").lower().split(":"):
-        method = _safe_text(", ".join(row.get("http_methods") or []), 60)
-        target = _safe_text(", ".join(row.get("http_uris") or []), 100)
-        info = _safe_text(row.get("info") or "", 120)
-        observed = method or (info.split(" ", 1)[0] if info else "SSDP")
-        return f"UPnP/SSDP: {source} {observed} {target}".strip()
     if row.get("sip_methods"):
         return f"SIP: {source} -> {destination}; метод {_safe_text(', '.join(row['sip_methods']), 60)}"
     if row.get("tls_names"):
