@@ -167,6 +167,7 @@ def index_capture(
         report.write_raw("\n".join(detail_batch) + "\n")
         detail_batch.clear()
     summary = accumulator.summary()
+    summary["application_activities"] = activity_counts.most_common(12)
     report.section("APPLICATION ACTIVITY / ЧТО ДЕЛАЛИ УСТРОЙСТВА")
     if wifi_bssid:
         report.write(f"Фильтр Wi-Fi BSSID: {wifi_bssid.lower()}")
