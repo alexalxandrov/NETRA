@@ -14,13 +14,15 @@ class Store:
         if path is None:
             base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
             base = base / "netra"
-            base.mkdir(parents=True, exist_ok=True)
+            base.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(base, 0o700)
             base = base / "netra.sqlite3"
         else:
             base = Path(path)
             base.parent.mkdir(parents=True, exist_ok=True)
         self.path = str(base)
         self._init()
+        os.chmod(self.path, 0o600)
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
@@ -46,7 +48,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS packets (
                 id INTEGER PRIMARY KEY, ts TEXT NOT NULL, number INTEGER,
                 src TEXT, dst TEXT, protocol TEXT, length INTEGER,
-                info TEXT, source_file TEXT, src_port INTEGER, dst_port INTEGER
+                info TEXT, source_file TEXT, src_port INTEGER, dst_port INTEGER,
+                dns_names TEXT NOT NULL DEFAULT '[]', tls_names TEXT NOT NULL DEFAULT '[]',
+                category TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL,
@@ -79,6 +83,21 @@ class Store:
             CREATE INDEX IF NOT EXISTS idx_packets_src ON packets(src);
             CREATE INDEX IF NOT EXISTS idx_packets_dst ON packets(dst);
             CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(last_seen);
+            CREATE TABLE IF NOT EXISTS assessments (
+                run_tag TEXT PRIMARY KEY, started_at TEXT NOT NULL,
+                completed_at TEXT, interface TEXT NOT NULL DEFAULT '',
+                scopes TEXT NOT NULL DEFAULT '[]', capture_path TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'running'
+            );
+            CREATE TABLE IF NOT EXISTS findings (
+                id INTEGER PRIMARY KEY, run_tag TEXT NOT NULL,
+                ts TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL, severity TEXT NOT NULL,
+                title TEXT NOT NULL, confidence TEXT NOT NULL,
+                evidence TEXT NOT NULL, recommendation TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_findings_run ON findings(run_tag);
+            CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
             CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
             """)
             # Forward-compatible migration for databases created by early NETRA builds.
@@ -87,9 +106,64 @@ class Store:
                 db.execute("ALTER TABLE packets ADD COLUMN src_port INTEGER")
             if "dst_port" not in packet_columns:
                 db.execute("ALTER TABLE packets ADD COLUMN dst_port INTEGER")
+            for column, declaration in (
+                ("dns_names", "TEXT NOT NULL DEFAULT '[]'"),
+                ("tls_names", "TEXT NOT NULL DEFAULT '[]'"),
+                ("category", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in packet_columns:
+                    db.execute(f"ALTER TABLE packets ADD COLUMN {column} {declaration}")
             device_columns = {row["name"] for row in db.execute("PRAGMA table_info(devices)")}
             if "os_guess" not in device_columns:
                 db.execute("ALTER TABLE devices ADD COLUMN os_guess TEXT")
+
+    def start_assessment(self, run_tag: str, interface: str, scopes: list[str], capture_path: str):
+        import json
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            db.execute(
+                """INSERT OR REPLACE INTO assessments
+                   (run_tag,started_at,completed_at,interface,scopes,capture_path,status)
+                   VALUES(?,?,NULL,?,?,?,'running')""",
+                (run_tag, now, interface, json.dumps(scopes), capture_path),
+            )
+
+    def finish_assessment(self, run_tag: str, status: str = "completed"):
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            db.execute(
+                "UPDATE assessments SET completed_at=?,status=? WHERE run_tag=?",
+                (now, status, run_tag),
+            )
+
+    def record_finding(self, run_tag: str, subject: str, finding: dict):
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO findings
+                   (run_tag,ts,subject,category,severity,title,confidence,evidence,recommendation)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (run_tag, now, subject, finding.get("category", "general"),
+                 finding.get("severity", "info"), finding.get("title", ""),
+                 finding.get("confidence", ""), finding.get("evidence", ""),
+                 finding.get("recommendation", "")),
+            )
+
+    def findings(self, run_tag: str | None = None, limit: int = 1000):
+        with self.connect() as db:
+            if run_tag is None:
+                return db.execute(
+                    "SELECT * FROM findings ORDER BY id DESC LIMIT ?", (limit,)
+                ).fetchall()
+            return db.execute(
+                "SELECT * FROM findings WHERE run_tag=? ORDER BY id", (run_tag,)
+            ).fetchall()
+
+    def assessments(self, limit: int = 100):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT * FROM assessments ORDER BY started_at DESC LIMIT ?", (limit,)
+            ).fetchall()
 
     def event(self, kind: str, summary: str, severity: str = "info", details: str = "{}"):
         now = datetime.now(timezone.utc).isoformat()
@@ -114,8 +188,12 @@ class Store:
             length = max(0, int(row.get("length") or 0))
             sp = row.get("src_port") if row.get("src_port") is not None else -1
             dp = row.get("dst_port") if row.get("dst_port") is not None else -1
+            import json
             packets.append((stamp, row.get("number"), src, dst, protocol, length,
-                            row.get("info", ""), row.get("source_file", ""), sp, dp))
+                            row.get("info", ""), row.get("source_file", ""), sp, dp,
+                            json.dumps(row.get("dns_names", []), ensure_ascii=False),
+                            json.dumps(row.get("tls_names", []), ensure_ascii=False),
+                            row.get("category", "")))
             for address in (src, dst):
                 if not address:
                     continue
@@ -136,8 +214,9 @@ class Store:
                 state[3] += length
         with self.connect() as db:
             db.executemany("""INSERT INTO packets
-                (ts,number,src,dst,protocol,length,info,source_file,src_port,dst_port)
-                VALUES(?,?,?,?,?,?,?,?,?,?)""", packets)
+                (ts,number,src,dst,protocol,length,info,source_file,src_port,dst_port,
+                 dns_names,tls_names,category)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", packets)
             db.executemany("""INSERT INTO devices(address,mac,first_seen,last_seen,source)
                 VALUES(?,?,?,?, 'passive') ON CONFLICT(address) DO UPDATE SET
                 mac=CASE WHEN excluded.mac='' THEN devices.mac ELSE excluded.mac END,
@@ -233,6 +312,109 @@ class Store:
         with self.connect() as db:
             return db.execute("SELECT * FROM sessions ORDER BY last_seen DESC LIMIT ?", (limit,)).fetchall()
 
+    def compare_inventory(self, hosts: list[dict]) -> list[dict]:
+        """Compare fresh Nmap observations with the existing local inventory."""
+        if not hosts:
+            return []
+        known_devices = {row["address"] for row in self.devices()}
+        known_services = {
+            (row["address"], row["protocol"], row["port"]): {
+                "state": row["state"], "name": row["name"] or "",
+                "product": row["product"] or "", "version": row["version"] or "",
+            }
+            for row in self.services(limit=100000)
+        }
+        findings: list[dict] = []
+        for host in hosts:
+            address = str(host.get("address", ""))
+            if not address:
+                continue
+            if address not in known_devices:
+                findings.append({
+                    "category": "inventory",
+                    "subject": address,
+                    "severity": "info",
+                    "title": "Обнаружено новое сетевое устройство",
+                    "confidence": "Высокая: IP отсутствовал в локальной истории NETRA",
+                    "evidence": (
+                        f"IP={address}; hostname={host.get('hostname') or 'не определён'}; "
+                        f"MAC={host.get('mac') or 'не определён'}"
+                    ),
+                    "recommendation": "Установить владельца устройства и проверить, ожидается ли его появление в сети.",
+                })
+            for service in host.get("services", []):
+                key = (address, service.get("protocol", "tcp"), int(service.get("port", 0)))
+                previous = known_services.get(key)
+                current = {
+                    "state": service.get("state", ""),
+                    "name": service.get("name", "") or "",
+                    "product": service.get("product", "") or "",
+                    "version": service.get("version", "") or "",
+                }
+                if current["state"] != "open":
+                    if previous is not None and previous["state"] == "open":
+                        findings.append({
+                            "category": "inventory",
+                            "subject": address,
+                            "severity": "info",
+                            "title": "Служба больше не определяется как открытая",
+                            "confidence": "Средняя: результат зависит от охвата, фильтрации и доступности узла во время сканирования",
+                            "evidence": (
+                                f"{address}:{key[2]}/{key[1]}; раньше=open; "
+                                f"сейчас={current['state'] or 'неизвестно'}"
+                            ),
+                            "recommendation": "Проверить изменение сетевых правил, состояние службы и доступность устройства.",
+                        })
+                    continue
+                if previous is None:
+                    findings.append({
+                        "category": "inventory",
+                        "subject": address,
+                        "severity": "medium",
+                        "title": "Новая открытая сетевая служба",
+                        "confidence": "Высокая: служба не была записана в предыдущей инвентаризации",
+                        "evidence": (
+                            f"{address}:{key[2]}/{key[1]} {current['name']} "
+                            f"{current['product']} {current['version']}".strip()
+                        ),
+                        "recommendation": "Проверить назначение службы, необходимость доступности и правила межсетевого экрана.",
+                    })
+                    continue
+                if previous["state"] != "open":
+                    findings.append({
+                        "category": "inventory",
+                        "subject": address,
+                        "severity": "medium",
+                        "title": "Сетевая служба снова стала доступной",
+                        "confidence": "Высокая: состояние порта изменилось с не-open на open",
+                        "evidence": (
+                            f"{address}:{key[2]}/{key[1]}; "
+                            f"раньше={previous['state']}; сейчас=open"
+                        ),
+                        "recommendation": "Проверить, является ли повторное появление службы ожидаемым и разрешённым.",
+                    })
+                    continue
+                changed = [
+                    field for field in ("name", "product", "version")
+                    if current[field] and current[field] != previous[field]
+                ]
+                if changed:
+                    findings.append({
+                        "category": "inventory",
+                        "subject": address,
+                        "severity": "info",
+                        "title": "Изменился fingerprint сетевой службы",
+                        "confidence": "Высокая: результат сканирования отличается от сохранённой записи",
+                        "evidence": (
+                            f"{address}:{key[2]}/{key[1]}; "
+                            f"раньше={previous['product']} {previous['version']} "
+                            f"({previous['name']}); сейчас={current['product']} "
+                            f"{current['version']} ({current['name']})"
+                        ),
+                        "recommendation": "Проверить, соответствует ли изменение плановому обновлению или перенастройке.",
+                    })
+        return findings
+
     def record_nmap_results(self, target: str, kind: str, hosts: list[dict],
                             exit_code: int, started_at: str):
         completed = datetime.now(timezone.utc).isoformat()
@@ -310,7 +492,7 @@ class Store:
             return db.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
 
     def _clear_table(self, table: str) -> int:
-        allowed = {"events", "devices", "packets", "sessions", "services", "scan_runs", "networks"}
+        allowed = {"events", "devices", "packets", "sessions", "services", "scan_runs", "networks", "findings", "assessments"}
         if table not in allowed:
             raise ValueError("Unsupported NETRA table")
         with self.connect() as db:
@@ -340,7 +522,7 @@ class Store:
 
     def clear_all(self) -> dict[str, int]:
         """Delete all NETRA database records atomically."""
-        tables = ("events", "devices", "packets", "sessions", "services", "scan_runs", "networks")
+        tables = ("events", "devices", "packets", "sessions", "services", "scan_runs", "networks", "findings", "assessments")
         counts = {}
         with self.connect() as db:
             for table in tables:

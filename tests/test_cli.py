@@ -118,6 +118,8 @@ def test_interface_selection_requires_explicit_number(tmp_path, monkeypatch):
             }])
         if command == ["iw", "dev"]:
             return 0, "phy#0\n    Interface wlan0\n        type managed"
+        if command == ["ip", "-j", "route", "show", "default"]:
+            return 0, json.dumps([{"dev": "wlan0"}])
         raise AssertionError(command)
 
     monkeypatch.setattr(report, "capture_command", fake_capture)
@@ -202,19 +204,16 @@ def test_prompt_integer_rejects_blank_and_out_of_range(monkeypatch, capsys):
     assert "Пустой ответ не принимается" in captured.out
 
 
-def test_select_scopes_requires_explicit_selection(tmp_path, monkeypatch):
+def test_select_scopes_automatically_includes_all_detected_networks(tmp_path):
     report = Report(tmp_path / "report.txt")
-    answers = iter(["", "3", "2,1"])
-    monkeypatch.setattr("builtins.input", lambda _: next(answers))
     selected = select_scopes(report, ["192.168.10.0/24", "10.0.0.0/24"])
     report.close()
-    assert selected == ["10.0.0.0/24", "192.168.10.0/24"]
+    assert selected == ["192.168.10.0/24", "10.0.0.0/24"]
 
 
-def test_select_scopes_accepts_explicit_skip(tmp_path, monkeypatch):
+def test_select_scopes_returns_empty_when_no_networks_detected(tmp_path):
     report = Report(tmp_path / "report.txt")
-    monkeypatch.setattr("builtins.input", lambda _: "0")
-    assert select_scopes(report, ["192.168.10.0/24"]) == []
+    assert select_scopes(report, []) == []
     report.close()
 
 

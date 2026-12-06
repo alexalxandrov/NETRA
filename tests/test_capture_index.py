@@ -1,0 +1,41 @@
+import io
+
+from netra.core.capture_index import index_capture
+from netra.core.database import Store
+from netra.core.fieldrun import Report
+
+
+def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypatch):
+    values = [
+        "1", "1767225600.0", "", "", "192.0.2.1", "198.51.100.2",
+        "", "", "eth:ip:udp:dns", "96", "Standard query", "", "", "53000", "53",
+        "", "", "", "", "example.org", "www.example.org",
+    ]
+    line = ("\t".join(values) + "\n").encode()
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.BytesIO(line)
+        def wait(self):
+            return 0
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(
+        "netra.core.capture_index.subprocess.Popen",
+        lambda *args, **kwargs: FakeProcess(),
+    )
+    pcap = tmp_path / "capture.pcapng"
+    pcap.write_bytes(b"test")
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    report = Report(tmp_path / "report.txt")
+    rc, summary = index_capture(pcap, store, report, batch_size=1)
+    report.close()
+
+    assert rc == 0
+    assert summary["packets"] == 1
+    assert summary["dns_queries"] == [("example.org", 1)]
+    assert summary["tls_names"] == [("www.example.org", 1)]
+    packet = store.recent_packets(1)[0]
+    assert packet["category"] == "dns"
+    assert packet["dns_names"] == '["example.org"]'
+    assert packet["tls_names"] == '["www.example.org"]'

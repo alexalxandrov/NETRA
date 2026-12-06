@@ -13,14 +13,17 @@ There are no command-line options. Every operator-configurable session value is 
 Before starting the capture, NETRA explicitly asks the operator to set:
 
 1. **Results directory** — an absolute path. NETRA does not silently choose a home-directory folder.
-2. **Capture interface** — selected by number from available TShark-capable interfaces. The menu shows link state, IPv4 addresses and whether the interface is Wi-Fi.
-3. **Capture duration** — an explicit integer number of minutes (1–1440).
+2. **Capture interface** — NETRA prefers the interface that carries the default route. Known VPN/tunnel/container interfaces are not auto-selected; if routing is ambiguous or only a virtual interface is available, the operator chooses from the displayed interfaces.
+3. **Capture duration** — choose a finite duration (1 minute to 1 year) or unlimited capture until Ctrl+C. Unlimited capture has no NETRA wall-clock timeout.
 4. **Capture mode** — managed mode or Wi-Fi monitor mode when the selected adapter and required tools support it.
-5. **Scan scope** — one or more of the private/link-local IPv4 subnets discovered on the selected interface, or an explicit selection to skip active scanning.
-6. **Capture start** — an explicit yes/no answer.
-7. **Active network assessment** — an explicit yes/no answer for the selected scope(s).
-8. **Optional operations** — each long-running operation is offered separately and requires an explicit yes/no answer: Metasploit, Nmap safe NSE, Nikto, local host audit, full TCP sweep, UDP sweep and verbose packet dissection.
-9. **Missing tool installation** — an explicit yes/no answer before installing all missing recommended diagnostic packages.
+5. **Local scan scopes** — NETRA automatically enumerates every bounded private/link-local IPv4 subnet on the selected interface. Subnets larger than 4096 addresses are excluded. Active checks still require explicit approval.
+6. **Optional decryption keys** — an operator-provided TLS key-log file and, in monitor mode, an optional WPA/WPA2 Personal SSID/passphrase entered without echo.
+7. **Capture start** — an explicit yes/no answer.
+8. **Active network assessment** — an explicit yes/no answer for all detected local scopes.
+9. **Device focus** — after host discovery, choose whether to analyse a specific discovered IP. Pressing Enter at the IP prompt means all discovered devices. A supplied IP must belong to the discovered inventory.
+10. **Device traffic** — choose whether to dissect every captured packet where the selected IP is either source or destination.
+11. **Optional operations** — each long-running operation is offered separately and requires an explicit yes/no answer: Metasploit auxiliary version checks, Nmap safe NSE, Nikto, local host audit, full TCP sweep, UDP sweep and verbose packet dissection.
+12. **Missing tool installation** — an explicit yes/no answer before installing all missing recommended diagnostic packages.
 
 All yes/no questions require \`да\` or \`нет\`. Pressing Enter without an answer causes the question to be repeated. Numeric fields and menu selections are validated and must be entered explicitly.
 
@@ -34,6 +37,18 @@ Every successful run directory contains exactly:
 No individual tool logs, XML files, JSON inventories, debug sidecars or intermediate scan reports are left in the run directory. Nmap XML is parsed in memory and its command output is embedded in the report. Temporary working files are created only under the system temporary directory and removed after use.
 
 The session directory is created under the results directory explicitly supplied during interactive setup. Packet captures and reports can contain sensitive network information.
+
+## Persistent SQLite evidence archive
+
+Packet metadata is indexed from the entire PCAPNG in bounded batches and written to a local SQLite archive at `~/.local/share/netra/netra.sqlite3` (or under `$XDG_DATA_HOME/netra`). The archive stores packet metadata, IP inventory, passive ARP IP/MAC observations, TCP/UDP conversations, Nmap services, scan history, assessment runs and deterministic findings. Packet payloads and decryption secrets are not copied into SQLite. The archive is outside the per-run output folder, so the session folder still contains only the report and original PCAPNG.
+
+## Focused device analysis
+
+After host discovery NETRA asks whether to focus on one device. A discovered IP triggers full TCP ports 1–65535, OS fingerprinting when privileges allow, UDP top-100 inventory, service-specific metadata checks and safe NSE checks. Pressing Enter at the IP prompt selects every discovered device. The follow-up traffic question applies a Wireshark display filter to both directions, so packets with the address as either source or destination are analysed. DNS, TLS SNI, protocol hierarchy and TCP/UDP conversations are included.
+
+## Decryption
+
+TLS decryption is attempted only when an operator supplies an existing NSS/Wireshark key-log file. Wi-Fi WPA/WPA2 Personal decryption is available only in monitor mode with an operator-supplied SSID/passphrase and a suitable captured four-way handshake. NETRA derives the WPA-Personal PSK locally and stores only that 256-bit key in a short-lived mode-0600 Wireshark profile, not the passphrase itself. The key is not placed in command arguments, reports, SQLite or the session folder; the temporary profile is removed when the run closes. No handshake is forced with deauthentication. WPA3 personal traffic needs a connection-specific PMK; a passphrase alone is not sufficient. HTTPS/TLS without applicable session secrets remains encrypted.
 
 ## Live tool output
 
@@ -53,15 +68,22 @@ The report can also include potential exposure indicators, safe-category NSE res
 
 Each optional operation is offered separately and requires an explicit answer: Metasploit, Nmap safe NSE, Nikto, local host audit, full TCP ports 1–65535, UDP top-50 and verbose dissection of the first 3000 captured frames.
 
+## Automated evidence and analysis
+
+The final report includes the observed interface topology, addresses, directly connected routes, gateways and neighbour-cache size; protocol counts; DNS names; TLS SNI; active IPs; open services; packet-classification warnings; deterministic exposure hypotheses; changes relative to the existing SQLite inventory; and explicit limitations. Rules distinguish the evidence (for example, an open TCP port) from the hypothesis (for example, a service may be unnecessarily exposed). A port number alone is never reported as a confirmed CVE.
+
 ## Scope and execution policy
 
 - Active network scans are restricted to private/link-local IPv4 subnets detected on the selected interface.
 - Each subnet must contain no more than 4096 addresses in this release.
-- The operator must explicitly select the exact subnet(s) to scan.
+- All detected eligible local subnets are selected automatically, but active scanning still requires a separate explicit yes/no approval.
+- A specific device IP must be present in the current discovery results; arbitrary IPs and remote routed ranges are not accepted by the focused-device prompt.
 - High-impact or attack-oriented tools are not launched automatically.
 - Metasploit is limited to auxiliary version-identification modules. SearchSploit performs local reference lookup only.
 - No exploit modules, payloads, credential attacks, brute force, deauthentication, packet injection or DoS checks are run.
 - Exposure findings are indicators for review, not proof of vulnerability or compromise.
+- No Ollama, local/cloud LLM, cloud API or external AI service is used.
+- Decryption is attempted only with keys explicitly supplied by the operator.
 
 ## Install
 

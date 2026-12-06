@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import codecs
 import datetime as dt
+import getpass
 import ipaddress
 import json
 import os
@@ -20,9 +21,18 @@ from pathlib import Path
 from typing import TextIO
 
 from .toolbox import TOOL_CATALOG
+from .capture_index import index_capture
+from .database import Store
+from .decryption import TsharkDecryptionProfile, redact_tshark_command, tshark_decryption_options
+from .intelligence import findings_from_packet_summary, render_intelligence
+from .device_analysis import (
+    choose_analysis_targets, traffic_analysis_commands,
+    summarize_device_findings,
+)
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 MAX_SCOPE_ADDRESSES = 4096
+MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
     "tshark": ("tshark",), "wireshark-common": ("dumpcap", "capinfos"),
     "tcpdump": ("tcpdump",), "nmap": ("nmap",), "iproute2": ("ip", "ss"),
@@ -46,10 +56,32 @@ class Report:
     def __init__(self, path: Path):
         self.path = path
         self.stream: TextIO = path.open("w", encoding="utf-8", errors="replace", buffering=1)
+        self.child_env: dict[str, str] | None = None
+        self.decryption_profile: TsharkDecryptionProfile | None = None
+        self.assessment_store: Store | None = None
+        self.assessment_tag: str | None = None
 
     def close(self) -> None:
+        if self.assessment_store is not None and self.assessment_tag:
+            try:
+                current = next(
+                    (row for row in self.assessment_store.assessments(100)
+                     if row["run_tag"] == self.assessment_tag),
+                    None,
+                )
+                if current is not None and current["status"] == "running":
+                    self.assessment_store.finish_assessment(
+                        self.assessment_tag, "interrupted_or_aborted"
+                    )
+                    self.write("SQLite: assessment closed as interrupted_or_aborted.")
+            except Exception as exc:
+                self.write(f"SQLite assessment shutdown error: {type(exc).__name__}: {exc}")
         self.stream.flush()
         self.stream.close()
+        if self.decryption_profile is not None:
+            self.decryption_profile.close()
+            self.decryption_profile = None
+        self.child_env = None
 
     def write(self, value: str = "") -> None:
         self.stream.write(value)
@@ -79,12 +111,14 @@ class Report:
         self,
         proc: subprocess.Popen,
         label: str,
-        timeout: int,
+        timeout: int | None,
         *,
         interrupt_on_timeout: bool = False,
         capture: bool = False,
         hide_machine_stdout: bool = False,
-    ) -> tuple[int, str, str, bool]:
+        disk_guard_path: Path | None = None,
+        minimum_free_bytes: int = MIN_CAPTURE_FREE_BYTES,
+    ) -> tuple[int, str, str, bool, bool]:
         """Relay child output live, retain it in the report, and optionally return it."""
         selector = selectors.DefaultSelector()
         channels: dict[str, object] = {}
@@ -103,9 +137,10 @@ class Report:
             selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
 
         timed_out = False
+        disk_guard_triggered = False
         termination_stage = 0
         termination_deadline = 0.0
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout if timeout is not None else None
 
         print(f"\n[TOOL OUTPUT] {label}")
         if hide_machine_stdout:
@@ -114,11 +149,30 @@ class Report:
         try:
             while selector.get_map():
                 now = time.monotonic()
-                if termination_stage == 0 and now >= deadline and proc.poll() is None:
+                if termination_stage == 0 and deadline is not None and now >= deadline and proc.poll() is None:
                     timed_out = True
                     termination_stage = 1
                     self._signal_group(proc, signal.SIGINT if interrupt_on_timeout else signal.SIGTERM)
                     termination_deadline = now + (20 if interrupt_on_timeout else 5)
+                if (
+                    termination_stage == 0
+                    and disk_guard_path is not None
+                    and proc.poll() is None
+                ):
+                    try:
+                        free_bytes = shutil.disk_usage(disk_guard_path).free
+                    except OSError:
+                        free_bytes = minimum_free_bytes + 1
+                    if free_bytes < minimum_free_bytes:
+                        disk_guard_triggered = True
+                        termination_stage = 1
+                        self.write(
+                            f"[SAFETY] Free space below {minimum_free_bytes:,} bytes; "
+                            "sending SIGINT for graceful capture shutdown."
+                        )
+                        print("\n[SAFETY] Недостаточно свободного места; захват завершается корректно.")
+                        self._signal_group(proc, signal.SIGINT)
+                        termination_deadline = now + 20
                 elif termination_stage == 1 and now >= termination_deadline and proc.poll() is None:
                     termination_stage = 2
                     self._signal_group(proc, signal.SIGTERM)
@@ -129,12 +183,20 @@ class Report:
                     termination_deadline = now + 5
 
                 wait_for = 0.2
-                if termination_stage == 0:
+                if termination_stage == 0 and deadline is not None:
                     wait_for = min(wait_for, max(0.01, deadline - now))
                 elif termination_stage in {1, 2}:
                     wait_for = min(wait_for, max(0.01, termination_deadline - now))
 
-                for key, _ in selector.select(wait_for):
+                try:
+                    selected_events = selector.select(wait_for)
+                except KeyboardInterrupt:
+                    self.write("[OPERATOR] Ctrl+C received; asking child process to stop gracefully.")
+                    self._signal_group(proc, signal.SIGINT)
+                    termination_stage = 1
+                    termination_deadline = time.monotonic() + 20
+                    selected_events = []
+                for key, _ in selected_events:
                     channel = key.data
                     try:
                         chunk = os.read(key.fd, 8192)
@@ -177,6 +239,8 @@ class Report:
             selector.close()
 
         rc = proc.wait()
+        if rc == -signal.SIGINT and not timed_out:
+            rc = 0
         if timed_out and interrupt_on_timeout and rc == -signal.SIGINT:
             rc = 0
         elif timed_out and rc == 0:
@@ -195,14 +259,16 @@ class Report:
                 self.write_raw("\n")
             sys.stdout.write("\n")
             sys.stdout.flush()
-        return rc, stdout, stderr, timed_out
+        return rc, stdout, stderr, timed_out, disk_guard_triggered
 
     def stream_command(
-        self, label: str, command: list[str], timeout: int = 300,
+        self, label: str, command: list[str], timeout: int | None = 300,
         *, interrupt_on_timeout: bool = False,
+        disk_guard_path: Path | None = None,
+        minimum_free_bytes: int = MIN_CAPTURE_FREE_BYTES,
     ) -> int:
         self.write(f"\n[COMMAND] {label}")
-        self.write("$ " + shlex.join(command))
+        self.write("$ " + shlex.join(redact_tshark_command(command)))
         print(f"\033[96m[RUN]\033[0m {label}")
         started = time.monotonic()
         started_at = dt.datetime.now().astimezone().isoformat()
@@ -216,13 +282,18 @@ class Report:
                 text=False,
                 bufsize=0,
                 start_new_session=True,
+                env=self.child_env,
             )
-            rc, _, _, timed_out = self._pump_process(
+            rc, _, _, timed_out, disk_guard_triggered = self._pump_process(
                 proc, label, timeout,
                 interrupt_on_timeout=interrupt_on_timeout,
                 capture=False,
+                disk_guard_path=disk_guard_path,
+                minimum_free_bytes=minimum_free_bytes,
             )
-            if timed_out:
+            if disk_guard_triggered:
+                error = f"capture stopped to preserve {minimum_free_bytes:,} bytes of free disk space"
+            elif timed_out:
                 error = f"duration/timeout limit reached at {timeout}s; process group stopped"
         except OSError as exc:
             rc, error = 127, f"{type(exc).__name__}: {exc}"
@@ -240,7 +311,7 @@ class Report:
     ) -> tuple[int, str, str]:
         """Capture parser output while displaying human-readable tool output live."""
         self.write(f"\n[COMMAND] {label}")
-        self.write("$ " + shlex.join(command))
+        self.write("$ " + shlex.join(redact_tshark_command(command)))
         print(f"\033[96m[RUN]\033[0m {label}")
         started = time.monotonic()
         started_at = dt.datetime.now().astimezone().isoformat()
@@ -255,8 +326,9 @@ class Report:
                 text=False,
                 bufsize=0,
                 start_new_session=True,
+                env=self.child_env,
             )
-            rc, stdout, stderr, timed_out = self._pump_process(
+            rc, stdout, stderr, timed_out, _disk_guard_triggered = self._pump_process(
                 proc, label, timeout,
                 capture=True,
                 hide_machine_stdout=machine_xml,
@@ -459,6 +531,34 @@ def select_interface(report: Report) -> tuple[str, bool]:
     if not candidates:
         raise RuntimeError("Нет доступных TShark сетевых интерфейсов для захвата.")
 
+    # Prefer the interface carrying the system default route.
+    route_rc, route_output = _probe(["ip", "-j", "route", "show", "default"])
+    if route_rc == 0:
+        try:
+            route_devices = list(dict.fromkeys(
+                str(route.get("dev", "")) for route in json.loads(route_output)
+                if route.get("dev")
+            ))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            route_devices = []
+        virtual_prefixes = (
+            "tun", "tap", "wg", "zt", "nb", "tailscale", "docker",
+            "br-", "virbr", "veth", "podman", "lxc",
+        )
+        preferred = [
+            item for item in candidates
+            if item[0] in route_devices
+            and not item[0].lower().startswith(virtual_prefixes)
+        ]
+        if len(preferred) == 1:
+            name, state, ips, is_wireless = preferred[0]
+            report.write(
+                f"AUTO-SELECTED DEFAULT-ROUTE INTERFACE: {name}; state={state}; "
+                f"wireless={is_wireless}; ipv4={','.join(ips)}"
+            )
+            print(f"Автоматически выбран интерфейс основного маршрута: {name}")
+            return name, is_wireless
+
     print("\nДоступные интерфейсы:")
     for index, (name, state, ips, is_wireless) in enumerate(candidates, start=1):
         kind = "Wi-Fi" if is_wireless else "проводной/виртуальный"
@@ -494,42 +594,19 @@ def select_capture_mode(interface: str, is_wireless: bool) -> bool:
 
 
 def select_scopes(report: Report, detected_scopes: list[str]) -> list[str]:
-    """Require explicit selection of the local IPv4 subnet(s) to scan."""
-    report.section("SCAN SCOPE SELECTION")
+    """Automatically include every detected bounded local subnet."""
+    report.section("AUTOMATIC SCAN SCOPE SELECTION")
     if not detected_scopes:
-        print("На выбранном интерфейсе не обнаружено допустимых локальных подсетей.")
+        print("На интерфейсе не обнаружено допустимых локальных подсетей.")
         report.write("No private/link-local scan scopes were detected.")
         return []
-    print("\nОбнаруженные локальные подсети:")
-    for index, scope in enumerate(detected_scopes, start=1):
-        print(f"  {index}. {scope}")
-    print("  0. Не выполнять активное сканирование")
-    while True:
-        try:
-            raw = input("Введите номера подсетей через запятую (или 0): ").strip()
-        except EOFError as exc:
-            raise RuntimeError("Не получен выбор области сканирования.") from exc
-        if not raw:
-            print("Пустой ответ не принимается. Введите номера или 0.")
-            continue
-        if raw == "0":
-            report.write("Operator explicitly selected no active scan scopes.")
-            return []
-        try:
-            numbers = [int(value.strip()) for value in raw.split(",")]
-        except ValueError:
-            print("Используйте номера из списка, разделённые запятыми.")
-            continue
-        if (
-            not numbers
-            or len(set(numbers)) != len(numbers)
-            or any(number < 1 or number > len(detected_scopes) for number in numbers)
-        ):
-            print("Есть повторяющийся или недопустимый номер.")
-            continue
-        chosen = [detected_scopes[number - 1] for number in numbers]
-        report.write("OPERATOR SELECTED SCAN SCOPE(S): " + ", ".join(chosen))
-        return chosen
+    scopes = list(dict.fromkeys(detected_scopes))
+    print("\\nАвтоматически выбраны все обнаруженные локальные подсети:")
+    for scope in scopes:
+        print(f"  • {scope}")
+        report.write(f"AUTO-SELECTED LOCAL SCAN SCOPE: {scope}")
+    report.write("All detected bounded local scopes will be included in active discovery.")
+    return scopes
 
 
 def validate_scope(raw: str) -> str:
@@ -576,6 +653,71 @@ def detect_scopes(report: Report, interface: str) -> list[str]:
     return scopes
 
 
+def summarize_interface_topology(
+    report: Report, interface: str, scopes: list[str]
+) -> dict[str, Any]:
+    """Record selected-interface addressing, MAC identity and directly connected routes."""
+    report.section("LOCAL NETWORK TOPOLOGY")
+    topology: dict[str, Any] = {
+        "interface": interface, "scopes": list(scopes), "addresses": [],
+        "mac": "", "gateways": [], "routes": [],
+    }
+    rc, output = _probe(["ip", "-j", "addr", "show", "dev", interface])
+    if rc == 0:
+        try:
+            items = json.loads(output)
+            if items:
+                topology["mac"] = str(items[0].get("address", ""))
+                topology["operstate"] = str(items[0].get("operstate", ""))
+                topology["mtu"] = items[0].get("mtu")
+                for address in items[0].get("addr_info", []):
+                    value = f"{address.get('local','')}/{address.get('prefixlen','')}"
+                    topology["addresses"].append(value)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            report.write("Не удалось разобрать JSON-адреса выбранного интерфейса.")
+    rc, output = _probe(["ip", "-j", "route", "show", "dev", interface])
+    if rc == 0:
+        try:
+            for route in json.loads(output):
+                item = {
+                    "destination": route.get("dst", "default"),
+                    "gateway": route.get("gateway", ""),
+                    "source": route.get("prefsrc", ""),
+                    "metric": route.get("metric"),
+                    "protocol": route.get("protocol", ""),
+                }
+                topology["routes"].append(item)
+                if item["gateway"]:
+                    topology["gateways"].append(item["gateway"])
+        except (ValueError, TypeError, json.JSONDecodeError):
+            report.write("Не удалось разобрать таблицу маршрутов.")
+    rc, neighbours = _probe(["ip", "-j", "neigh", "show", "dev", interface])
+    if rc == 0:
+        try:
+            topology["neighbours"] = [
+                {
+                    "address": item.get("dst", ""),
+                    "mac": item.get("lladdr", ""),
+                    "state": item.get("state", []),
+                }
+                for item in json.loads(neighbours)
+            ]
+        except (ValueError, TypeError, json.JSONDecodeError):
+            topology["neighbours"] = []
+    report.write(f"Интерфейс: {interface}; MAC: {topology['mac'] or 'не определён'}")
+    report.write(f"Состояние: {topology.get('operstate', 'не определено')}; MTU: {topology.get('mtu', 'не определено')}")
+    report.write("Адреса интерфейса: " + (", ".join(topology["addresses"]) or "не определены"))
+    report.write("Локальные сканируемые подсети: " + (", ".join(scopes) or "нет"))
+    report.write("Шлюзы: " + (", ".join(dict.fromkeys(topology["gateways"])) or "не определены"))
+    for route in topology["routes"]:
+        report.write(
+            f"Маршрут {route['destination']} via {route['gateway'] or 'direct'} "
+            f"source={route['source'] or '-'} metric={route['metric']}"
+        )
+    report.write(f"Соседи из ARP/NDP cache: {len(topology.get('neighbours', []))}")
+    return topology
+
+
 def local_diagnostics(report: Report, interface: str) -> None:
     report.section("LOCAL HOST AND NETWORK DIAGNOSTICS")
     commands = [
@@ -602,72 +744,98 @@ def local_diagnostics(report: Report, interface: str) -> None:
         report.write(resolv.read_text(encoding="utf-8", errors="replace"))
 
 
-def capture_network(report: Report, interface: str, seconds: int, pcap: Path) -> int:
+def capture_network(report: Report, interface: str, seconds: int | None, pcap: Path) -> int:
     report.section("PHASE 1 — TRAFFIC CAPTURE")
-    command = ["tshark", "-n", "-i", interface, "-a", f"duration:{seconds}", "-w", str(pcap)]
-    print(f"Capture: {interface} for {seconds // 60} minute(s)")
-    return report.stream_command("TShark live capture", command, timeout=seconds + 60)
+    command = ["tshark", "-n", "-i", interface]
+    if seconds is not None:
+        command.extend(["-a", f"duration:{seconds}"])
+        timeout = seconds + 60
+        print(f"Capture: {interface} for {seconds // 60} minute(s)")
+    else:
+        timeout = None
+        print(f"Capture: {interface} until Ctrl+C (no artificial runtime limit)")
+    command.extend(["-w", str(pcap)])
+    return report.stream_command(
+        "TShark live capture", command, timeout=timeout,
+        disk_guard_path=pcap.parent,
+    )
 
 
-def capture_monitor(report: Report, interface: str, seconds: int, pcap: Path) -> int:
+def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: Path) -> int:
+    """Capture Wi-Fi passively and always try to restore the adapter on exit."""
     if not shutil.which("airmon-ng") or not shutil.which("airodump-ng"):
         report.write("Monitor mode unavailable: install aircrack-ng.")
         return 127
     if not yes_no(f"Переключить {interface} в monitor mode? Wi-Fi временно отключится."):
         report.write("Monitor mode was declined.")
         return 130
+
     before = _monitor_interfaces()
     nm_active = _probe_text(["systemctl", "is-active", "NetworkManager"]) == "active"
     radio = _probe_text(["nmcli", "-t", "-f", "WIFI", "radio"]) or "enabled"
     connection = _probe_text(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", interface])
     if connection in {"", "--"}:
         connection = ""
-    with tempfile.TemporaryDirectory(prefix="netra-wireless-") as tmp:
+
+    rc = 1
+    monitor_if = ""
+    with tempfile.TemporaryDirectory(prefix="netra-wireless-", dir=pcap.parent) as tmp:
         work = Path(tmp)
-        start_rc = report.stream_command(
-            "Enable monitor mode", _privileged(["airmon-ng", "start", interface]), timeout=90,
-        )
-        monitor_if = _detect_monitor(before, interface)
-        if start_rc or not monitor_if:
-            report.write("Monitor mode startup incomplete; rollback requested.")
-            report.stream_command(
-                "Rollback monitor-mode startup",
-                _privileged(["airmon-ng", "stop", monitor_if or interface]), timeout=90,
+        try:
+            start_rc = report.stream_command(
+                "Enable monitor mode", _privileged(["airmon-ng", "start", interface]), timeout=90,
             )
+            monitor_if = _detect_monitor(before, interface)
+            if start_rc or not monitor_if:
+                report.write("Monitor mode startup incomplete; rollback requested.")
+                rc = start_rc or 1
+                return rc
+
+            prefix = work / "survey"
+            rc = report.stream_command(
+                "Passive Wi-Fi channel survey",
+                _privileged([
+                    "airodump-ng", "--band", "abg", "--write", str(prefix),
+                    "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if,
+                ]),
+                timeout=seconds + 45 if seconds is not None else None,
+                interrupt_on_timeout=True,
+                disk_guard_path=pcap.parent,
+            )
+            for path in sorted(work.glob("survey-*.csv")):
+                report.section(f"PASSIVE WI-FI INVENTORY — {path.name}")
+                report.write(path.read_text(encoding="utf-8", errors="replace"))
+            for path in sorted(work.glob("survey-*.netxml")):
+                report.section(f"PASSIVE WI-FI NETXML — {path.name}")
+                report.write(path.read_text(encoding="utf-8", errors="replace"))
+            caps = sorted(work.glob("survey-*.cap"))
+            if caps:
+                converted = report.stream_command(
+                    "Convert 802.11 capture to final PCAPNG",
+                    ["tshark", "-n", "-r", str(caps[0]), "-w", str(pcap)], timeout=1800,
+                    disk_guard_path=pcap.parent,
+                )
+                if converted:
+                    rc = converted
+            else:
+                report.write("No airodump-ng capture file was produced.")
+                rc = rc or 1
+        except KeyboardInterrupt:
+            report.write("Operator interrupted Wi-Fi survey; cleanup and adapter restoration requested.")
+            rc = 130
+        finally:
+            current = _monitor_interfaces()
+            if not monitor_if:
+                created = sorted(current - before)
+                monitor_if = interface if interface in current else (created[0] if created else "")
+            if monitor_if:
+                report.stream_command(
+                    "Stop monitor mode",
+                    _privileged(["airmon-ng", "stop", monitor_if]),
+                    timeout=90,
+                )
             restore_wifi(report, interface, radio, connection, nm_active)
-            return start_rc or 1
-        prefix = work / "survey"
-        rc = report.stream_command(
-            "Passive Wi-Fi channel survey",
-            _privileged([
-                "airodump-ng", "--band", "abg", "--write", str(prefix),
-                "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if,
-            ]),
-            timeout=seconds + 45,
-            interrupt_on_timeout=True,
-        )
-        for path in sorted(work.glob("survey-*.csv")):
-            report.section(f"PASSIVE WI-FI INVENTORY — {path.name}")
-            report.write(path.read_text(encoding="utf-8", errors="replace"))
-        for path in sorted(work.glob("survey-*.netxml")):
-            report.section(f"PASSIVE WI-FI NETXML — {path.name}")
-            report.write(path.read_text(encoding="utf-8", errors="replace"))
-        caps = sorted(work.glob("survey-*.cap"))
-        if caps:
-            converted = report.stream_command(
-                "Convert 802.11 capture to final PCAPNG",
-                ["tshark", "-n", "-r", str(caps[0]), "-w", str(pcap)], timeout=1800,
-            )
-            if converted:
-                rc = converted
-        else:
-            report.write("No airodump-ng capture file was produced.")
-            rc = rc or 1
-        report.stream_command(
-            "Stop monitor mode", _privileged(["airmon-ng", "stop", monitor_if]), timeout=90,
-        )
-        restore_wifi(report, interface, radio, connection, nm_active)
-        return rc
+    return rc
 
 
 def _privileged(command: list[str]) -> list[str]:
@@ -727,9 +895,19 @@ def restore_wifi(
         )
 
 
-def analyze_capture(report: Report, pcap: Path) -> dict[str, int]:
+def analyze_capture(
+    report: Report, pcap: Path, tls_keylog: Path | None = None,
+    wifi_credentials: tuple[str, str] | None = None,
+) -> dict[str, int]:
     report.section("PHASE 2 — OFFLINE DPI AND PCAPNG ANALYSIS")
     results: dict[str, int] = {}
+    tshark_base = ["tshark", "-n", *tshark_decryption_options(tls_keylog, wifi_credentials)]
+    if tls_keylog is not None:
+        report.write("TLS session-key decryption enabled for offline dissection.")
+    if wifi_credentials is not None:
+        report.write("WPA/WPA2 decryption attempted with operator-supplied credentials.")
+    if tls_keylog is None and wifi_credentials is None:
+        report.write("No decryption keys supplied; encrypted payloads remain opaque.")
     jobs = [
         ("Protocol hierarchy", ["-q", "-z", "io,phs"]),
         ("TCP conversations", ["-q", "-z", "conv,tcp"]),
@@ -739,29 +917,19 @@ def analyze_capture(report: Report, pcap: Path) -> dict[str, int]:
     ]
     for label, args in jobs:
         results[label] = report.stream_command(
-            label, ["tshark", "-n", "-r", str(pcap), *args], timeout=1800,
+            label, [*tshark_base, "-r", str(pcap), *args], timeout=1800,
         )
-    results["Packet field index"] = report.stream_command(
-        "Packet index — addresses, protocols, ports, DNS/HTTP/TLS metadata",
-        [
-            "tshark", "-n", "-r", str(pcap), "-T", "fields",
-            "-E", "header=y", "-E", "separator=\t", "-E", "quote=d",
-            "-E", "occurrence=a",
-            "-e", "frame.number", "-e", "frame.time_epoch",
-            "-e", "eth.src", "-e", "eth.dst", "-e", "ip.src", "-e", "ip.dst",
-            "-e", "ipv6.src", "-e", "ipv6.dst", "-e", "frame.protocols",
-            "-e", "frame.len", "-e", "_ws.col.info", "-e", "tcp.srcport",
-            "-e", "tcp.dstport", "-e", "udp.srcport", "-e", "udp.dstport",
-            "-e", "dns.qry.name", "-e", "http.host", "-e", "http.request.uri",
-            "-e", "tls.handshake.extensions_server_name",
-        ], timeout=1800,
+    report.write(
+        "Полная индексация всех кадров в SQLite выполняется отдельным потоковым этапом; "
+        "дублировать каждую строку пакета в report.txt не требуется."
     )
     if yes_no(
-        "Включить подробную построчную расшифровку первых 3000 пакетов? Это может увеличить отчёт и занять время."
+        "Включить подробную построчную расшифровку первых 3000 пакетов? "
+        "Это может увеличить отчёт и занять время."
     ):
         results["Verbose packet dissection"] = report.stream_command(
             "Verbose packet dissection — first 3000 frames",
-            ["tshark", "-n", "-r", str(pcap), "-c", "3000", "-V"], timeout=1800,
+            [*tshark_base, "-r", str(pcap), "-c", "3000", "-V"], timeout=1800,
         )
     else:
         report.write("Verbose packet dissection skipped by operator.")
@@ -784,12 +952,19 @@ def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
         return []
     records = []
     for host in root.findall("host"):
-        address = next(
-            (item.get("addr", "") for item in host.findall("address")
-             if item.get("addrtype") in {"ipv4", "ipv6"}), ""
+        address_element = next(
+            (item for item in host.findall("address")
+             if item.get("addrtype") in {"ipv4", "ipv6"}), None
         )
+        address = address_element.get("addr", "") if address_element is not None else ""
         if not address:
             continue
+        mac_element = next(
+            (item for item in host.findall("address") if item.get("addrtype") == "mac"),
+            None,
+        )
+        hostname_element = host.find("./hostnames/hostname")
+        os_element = host.find("./os/osmatch")
         services = []
         for port in host.findall("./ports/port"):
             state, service = port.find("state"), port.find("service")
@@ -801,8 +976,16 @@ def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
                 "product": service.get("product", "") if service is not None else "",
                 "version": service.get("version", "") if service is not None else "",
                 "extrainfo": service.get("extrainfo", "") if service is not None else "",
+                "tunnel": service.get("tunnel", "") if service is not None else "",
             })
-        records.append({"address": address, "services": services})
+        records.append({
+            "address": address,
+            "mac": mac_element.get("addr", "") if mac_element is not None else "",
+            "vendor": mac_element.get("vendor", "") if mac_element is not None else "",
+            "hostname": hostname_element.get("name", "") if hostname_element is not None else "",
+            "os_guess": os_element.get("name", "") if os_element is not None else "",
+            "services": services,
+        })
     return records
 
 
@@ -1157,34 +1340,172 @@ def write_summary(
     report: Report, interface: str, scopes: list[str], hosts: list[str],
     records: list[dict[str, Any]], pcap: Path,
 ) -> None:
-    report.section("FINAL SUMMARY")
+    report.section("ИТОГОВАЯ ОЦЕНКА")
     report.write(f"NETRA {VERSION}")
-    report.write(f"Interface: {interface}")
-    report.write("Operator-selected scope(s): " + (", ".join(scopes) if scopes else "none"))
-    report.write(f"Hosts discovered: {len(hosts)}")
-    report.write(f"Hosts with fast TCP results: {len(records)}")
+    report.write(f"Интерфейс: {interface}")
+    report.write("Обнаруженные локальные подсети: " + (", ".join(scopes) if scopes else "не обнаружены"))
+    report.write(f"Обнаружено активных узлов: {len(hosts)}")
+    report.write(f"Узлов с результатами TCP-инвентаризации: {len(records)}")
     total = sum(
         service["state"] == "open"
         for host in records for service in host["services"]
     )
-    report.write(f"Open TCP observations in fast profile: {total}")
+    report.write(f"Наблюдений открытых служб: {total}")
+    report.write("Устройства:")
     for host in hosts:
-        report.write(f"HOST {host}")
-    report.write(f"PCAPNG bytes: {pcap.stat().st_size if pcap.exists() else 0}")
-    report.write("Result files: report.txt and traffic_capture.pcapng only.")
-    report.write("Exposure hints are leads for review, not confirmed vulnerabilities.")
-    report.write("No exploits, payloads, credential attacks, brute force, deauth, injection or DoS were run.")
-    report.write("Finished: " + dt.datetime.now().astimezone().isoformat())
+        report.write(f"  {host}")
+    report.write(f"Размер исходного PCAPNG: {pcap.stat().st_size if pcap.exists() else 0} байт")
+    report.write("Файлы сессии: report.txt и traffic_capture.pcapng.")
+    report.write("SQLite хранит метаданные пакетов, инвентарь, службы, сессии и доказательные находки отдельно от каталога сессии.")
+    report.write("Признаки экспозиции и эвристики требуют проверки; сами по себе они не подтверждают CVE или компрометацию.")
+    report.write("Не запускались exploit-модули, payload, подбор паролей, brute force, deauth, инъекции или DoS.")
+    report.write("Проверка ограничена видимостью выбранного интерфейса, длительностью/полнотой захвата и доступностью служб.")
+    report.write("Завершено: " + dt.datetime.now().astimezone().isoformat())
 
+
+
+def prompt_tls_keylog(report: Report) -> Path | None:
+    """Accept only an operator-specified NSS/Wireshark TLS key log."""
+    report.section("OPTIONAL TLS DECRYPTION")
+    if not yes_no("Есть NSS/Wireshark TLS key log для расшифровки собственного трафика?"):
+        report.write("TLS decryption keys were not supplied; encrypted application payload remains encrypted.")
+        return None
+    while True:
+        try:
+            raw = input("Абсолютный путь к TLS key log (содержимое файла не читается в отчёт): ").strip()
+        except EOFError as exc:
+            raise RuntimeError("Не получен путь к TLS key log.") from exc
+        path = Path(raw).expanduser()
+        if not raw or not path.is_absolute():
+            print("Укажите абсолютный путь к существующему файлу.")
+            continue
+        try:
+            if path.is_file() and os.access(path, os.R_OK):
+                resolved = path.resolve(strict=True)
+                report.write("TLS key log supplied by operator; secret contents are never printed or copied.")
+                return resolved
+        except OSError:
+            pass
+        print("Файл не найден, не является обычным файлом или недоступен для чтения.")
+
+
+def prompt_wifi_credentials(
+    report: Report, monitor_mode: bool
+) -> tuple[str, str] | None:
+    """Request a WPA/WPA2 personal key only for explicit monitor-mode analysis."""
+    if not monitor_mode:
+        report.write("Wi-Fi passphrase decryption skipped: monitor mode was not selected.")
+        return None
+    report.section("OPTIONAL WPA/WPA2 DECRYPTION")
+    if not yes_no("Есть пароль своей WPA/WPA2 Personal сети для попытки дешифрования кадров?"):
+        report.write("No Wi-Fi decryption key supplied.")
+        return None
+    from .decryption import wifi_wpa_options
+    while True:
+        ssid = input("SSID своей Wi-Fi сети: ").strip()
+        passphrase = getpass.getpass("WPA/WPA2 passphrase (ввод скрыт): ")
+        try:
+            wifi_wpa_options(ssid, passphrase)
+            report.write(
+                "WPA/WPA2 key and SSID supplied by operator. Secret is not written to report or SQLite."
+            )
+            report.write(
+                "Decryption requires a captured four-way handshake and applicable data frames; "
+                "no forced reconnect or deauthentication is performed."
+            )
+            return ssid, passphrase
+        except ValueError as exc:
+            print(f"Некорректные данные: {exc}")
+
+
+def merge_service_records(*record_sets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for records in record_sets:
+        for host in records:
+            current = merged.setdefault(host["address"], {"address": host["address"], "services": []})
+            services = {
+                (item.get("protocol", "tcp"), item.get("port")): item
+                for item in current["services"]
+            }
+            for service in host.get("services", []):
+                key = (service.get("protocol", "tcp"), service.get("port"))
+                services[key] = service
+            current["services"] = list(services.values())
+    return [merged[address] for address in sorted(merged, key=lambda x: (ipaddress.ip_address(x).version, int(ipaddress.ip_address(x))))]
+
+
+def persist_scan_results(
+    report: Report, store: Store | None, run_tag: str, target: str,
+    kind: str, records: list[dict[str, Any]], exit_code: int,
+) -> None:
+    if store is None:
+        return
+    started = dt.datetime.now().astimezone().isoformat()
+    normalized = []
+    for host in records:
+        normalized.append({
+            "address": host["address"],
+            "mac": host.get("mac", ""),
+            "hostname": host.get("hostname", ""),
+            "vendor": host.get("vendor", ""),
+            "os_guess": host.get("os_guess", ""),
+            "services": [
+                {**service, "extra": service.get("extra", service.get("extrainfo", ""))}
+                for service in host.get("services", [])
+            ],
+        })
+    try:
+        deltas = store.compare_inventory(normalized)
+        for finding in deltas:
+            subject = str(finding.get("subject") or finding.get("evidence", "").split(":", 1)[0])
+            store.record_finding(run_tag, subject, finding)
+            report.write(
+                f"[BASELINE/{finding['severity'].upper()}] {finding['title']}: "
+                f"{finding['evidence']} | {finding['recommendation']}"
+            )
+        result = store.record_nmap_results(target, kind, normalized, exit_code, started)
+        report.write(
+            f"SQLite: сохранён результат {kind}: {result['hosts']} узлов, "
+            f"{result['services']} служб; изменений baseline={len(deltas)}."
+        )
+    except Exception as exc:
+        report.write(f"SQLite scan persistence error: {type(exc).__name__}: {exc}")
+
+
+def persist_findings(report: Report, store: Store | None, run_tag: str, records: list[dict[str, Any]]) -> list[dict]:
+    findings: list[dict] = []
+    for host in records:
+        for finding in summarize_device_findings(host.get("services", [])):
+            item = {**finding, "subject": host["address"]}
+            findings.append(item)
+            report.write(
+                f"[{item['severity']}] {host['address']}: {item['title']} — "
+                f"{item['evidence']}; уверенность: {item['confidence']}"
+            )
+            if store is not None:
+                try:
+                    store.record_finding(run_tag, host["address"], item)
+                except Exception as exc:
+                    report.write(f"SQLite finding persistence error: {type(exc).__name__}: {exc}")
+    return findings
 
 def run_field_session(report: Report, output_dir: Path) -> int:
-    """Run NETRA after every operator-configurable session value is entered."""
+    """Run capture, evidence indexing, active inventory and deterministic assessment."""
     pcap = output_dir / "traffic_capture.pcapng"
+    run_tag = dt.datetime.now().astimezone().strftime("%Y%m%dT%H%M%S_%f")
     report.section("NETRA FIELD SESSION")
     report.write(f"Version: {VERSION}")
+    report.write(f"Run tag: {run_tag}")
     report.write(f"Started: {dt.datetime.now().astimezone().isoformat()}")
     report.write(f"Output directory: {output_dir}")
-    report.write("Artifact contract: exactly report.txt + traffic_capture.pcapng.")
+    report.write("Output contract: report.txt + traffic_capture.pcapng; SQLite archive is stored outside the session folder.")
+
+    try:
+        store: Store | None = Store()
+        report.write(f"SQLite evidence archive: {store.path}")
+    except Exception as exc:
+        store = None
+        report.write(f"SQLite archive unavailable: {type(exc).__name__}: {exc}")
 
     missing = package_inventory(report)
     offer_install(report, missing)
@@ -1193,57 +1514,215 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         return 2
 
     interface, is_wireless = select_interface(report)
-    duration_minutes = prompt_integer("Длительность захвата в минутах", 1, 1440)
+    timed_capture = yes_no("Ограничить захват по времени?")
+    duration_minutes = (
+        prompt_integer("Длительность захвата в минутах", 1, 525600)
+        if timed_capture else None
+    )
     monitor = select_capture_mode(interface, is_wireless)
     detected_scopes = detect_scopes(report, interface)
     scopes = select_scopes(report, detected_scopes)
+    topology = summarize_interface_topology(report, interface, scopes)
+    tls_keylog = prompt_tls_keylog(report)
+    wifi_credentials = prompt_wifi_credentials(report, monitor)
+    if wifi_credentials is not None:
+        profile = TsharkDecryptionProfile(wifi_credentials).start()
+        report.decryption_profile = profile
+        report.child_env = profile.env
 
-    report.write("SESSION CONFIGURATION — OPERATOR-SELECTED")
-    report.write(f"Interface: {interface}")
-    report.write(f"Capture duration: {duration_minutes} minute(s)")
-    report.write(f"Capture mode: {'monitor' if monitor else 'managed'}")
-    report.write("Selected scan scopes: " + (", ".join(scopes) if scopes else "none"))
+    report.write("SESSION CONFIGURATION")
+    report.write(f"Интерфейс: {interface}")
+    report.write(
+        f"Ограничение времени: {duration_minutes} мин."
+        if duration_minutes is not None
+        else "Ограничение времени: отсутствует; остановка оператором через Ctrl+C."
+    )
+    report.write(f"Режим захвата: {'Wi-Fi monitor' if monitor else 'managed'}")
+    report.write("Автоматически обнаруженные локальные подсети: " + (", ".join(scopes) if scopes else "нет"))
+    report.write("TLS key log: предоставлен оператором" if tls_keylog else "TLS key log: не предоставлен")
     local_diagnostics(report, interface)
 
-    if not yes_no(f"Начать захват на {interface} на {duration_minutes} минут?"):
+    available_bytes = shutil.disk_usage(output_dir).free
+    report.write(
+        f"Свободное место перед захватом: {available_bytes:,} байт; "
+        f"резерв безопасности: {MIN_CAPTURE_FREE_BYTES:,} байт."
+    )
+    if available_bytes < MIN_CAPTURE_FREE_BYTES:
+        report.write("FATAL: свободного места меньше резерва безопасности; захват не начат.")
+        if store is not None:
+            store.finish_assessment(run_tag, "insufficient_disk_space")
+        return 4
+
+    if not yes_no(
+        f"Начать захват на {interface}"
+        + (f" на {duration_minutes} минут?" if duration_minutes is not None else " без ограничения времени?")
+    ):
         report.write("Capture declined; no PCAPNG was produced.")
+        if store is not None:
+            store.finish_assessment(run_tag, "capture_declined")
         return 0
 
-    if monitor:
-        capture_rc = capture_monitor(report, interface, duration_minutes * 60, pcap)
-    else:
-        capture_rc = capture_network(report, interface, duration_minutes * 60, pcap)
+    if store is not None:
+        try:
+            store.start_assessment(run_tag, interface, scopes, str(pcap))
+            report.assessment_store = store
+            report.assessment_tag = run_tag
+            store.event("capture", f"started on {interface}", details=run_tag)
+        except Exception as exc:
+            report.write(f"SQLite assessment start error: {type(exc).__name__}: {exc}")
+
+    seconds = duration_minutes * 60 if duration_minutes is not None else None
+    capture_rc = (
+        capture_monitor(report, interface, seconds, pcap)
+        if monitor else capture_network(report, interface, seconds, pcap)
+    )
     if not pcap.exists() or pcap.stat().st_size < 64:
         report.write(f"FATAL: capture did not produce a valid PCAPNG (exit={capture_rc}).")
+        if store is not None:
+            store.finish_assessment(run_tag, "capture_failed")
         return 3
 
-    analyze_capture(report, pcap)
+    report.write(f"Capture stopped; exit={capture_rc}; PCAPNG size={pcap.stat().st_size} bytes.")
+    analyze_capture(report, pcap, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
+
+    packet_summary: dict[str, Any] = {}
+    if store is not None:
+        try:
+            index_rc, packet_summary = index_capture(pcap, store, report, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
+            report.write(f"Полная индексация PCAPNG завершена, код TShark: {index_rc}.")
+            if index_rc == 0:
+                traffic_findings = findings_from_packet_summary(packet_summary)
+                render_intelligence(report, packet_summary, traffic_findings)
+                for finding in traffic_findings:
+                    try:
+                        store.record_finding(run_tag, "network", finding)
+                    except Exception as exc:
+                        report.write(f"SQLite finding persistence error: {type(exc).__name__}: {exc}")
+            else:
+                report.write("ПРЕДУПРЕЖДЕНИЕ: TShark не подтвердил полную индексацию захвата.")
+        except Exception as exc:
+            report.write(f"PCAPNG indexing failed: {type(exc).__name__}: {exc}")
+    else:
+        report.write("SQLite недоступна: потоковая индексация и долговременное хранение метаданных пропущены.")
+
     report.section("ACTIVE LOCAL NETWORK ASSESSMENT")
-    report.write("Operator-selected scope(s): " + (", ".join(scopes) if scopes else "none"))
+    report.write("Local scope(s): " + (", ".join(scopes) if scopes else "none"))
     hosts: list[str] = []
     records: list[dict[str, Any]] = []
+    focused_mode = False
+    device_targets: list[str] = []
+
     if not scopes:
-        report.write("Active checks skipped: the operator selected no scan scopes.")
+        report.write("Active checks skipped: no bounded local subnet was detected.")
     elif not shutil.which("nmap"):
         report.write("Active checks unavailable: Nmap is not installed.")
-    elif not yes_no("Разрешить активную проверку выбранных локальных подсетей?"):
+    elif not yes_no("Разрешить активную инвентаризацию обнаруженных локальных подсетей?"):
         report.write("Operator declined active checks.")
     else:
         hosts = discover_hosts(report, scopes, interface)
         records = quick_port_scan(report, hosts)
         potential_entry_points(report, records)
+        persist_scan_results(report, store, run_tag, ", ".join(scopes), "fast-tcp-top-100", records, 0)
 
-        # Metasploit runs immediately after the fast (100-port) service inventory.
-        # Optional full/UDP scans occur after it, so they cannot delay this stage.
-        metasploit_checks(report, records)
-        safe_nse(report, records)
-        supplemental_services(report, records)
-        nikto_checks(report, records)
+        device_targets, focused_mode = choose_analysis_targets(hosts, yes_no)
+        analysis_records = records
+        if focused_mode and device_targets:
+            report.section("FOCUSED DEVICE ANALYSIS")
+            report.write("Устройства для углублённого исследования: " + ", ".join(device_targets))
+            deep_command = [
+                "nmap", "-n", "-Pn", "-p-", "-sV", "--version-light", "--reason",
+                "-O", "--osscan-guess", "-T3", "--max-retries", "2",
+                "--host-timeout", "30m", "-oX", "-", *device_targets,
+            ]
+            deep_rc, deep_xml, _ = report.capture_command(
+                "Полная TCP-инвентаризация портов 1–65535 выбранных устройств",
+                deep_command, timeout=max(1800, 1800 * len(device_targets)),
+            )
+            deep_records = parse_nmap_xml(deep_xml)
+            report.write(f"Полный TCP sweep: exit={deep_rc}; устройств в XML={len(deep_records)}")
+            persist_scan_results(
+                report, store, run_tag, ", ".join(device_targets),
+                "focused-full-tcp", deep_records, deep_rc,
+            )
+
+            udp_command = [
+                "nmap", "-n", "-Pn", "-sU", "--top-ports", "100", "-sV",
+                "--version-light", "--reason", "-T3", "--max-retries", "1",
+                "--host-timeout", "30m", "-oX", "-", *device_targets,
+            ]
+            udp_rc, udp_xml, _ = report.capture_command(
+                "UDP inventory — top 100 ports on selected devices",
+                udp_command, timeout=max(1800, 2400 * len(device_targets)),
+            )
+            udp_records = parse_nmap_xml(udp_xml)
+            report.write(f"UDP inventory: exit={udp_rc}; устройств в XML={len(udp_records)}")
+            persist_scan_results(
+                report, store, run_tag, ", ".join(device_targets),
+                "focused-udp-top-100", udp_records, udp_rc,
+            )
+            analysis_records = merge_service_records(records, deep_records, udp_records)
+            potential_entry_points(report, analysis_records)
+
+            if len(device_targets) == 1:
+                analyze_related = yes_no(
+                    f"Проанализировать ВЕСЬ захваченный трафик, где {device_targets[0]} "
+                    "является источником ИЛИ получателем?"
+                )
+            else:
+                analyze_related = yes_no(
+                    f"Проанализировать весь захваченный трафик отдельно для каждого из "
+                    f"{len(device_targets)} устройств? Это займёт дополнительное время."
+                )
+            if analyze_related:
+                for address in device_targets:
+                    report.section(f"TRAFFIC ASSOCIATED WITH {address}")
+                    for label, command in traffic_analysis_commands(str(pcap), address, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials):
+                        report.stream_command(label, command, timeout=3600)
+            else:
+                report.write("Per-device packet dissection declined; global capture index remains available.")
+
+        # These checks are bounded to the current explicitly approved inventory.
+        metasploit_checks(report, analysis_records)
+        safe_nse(report, analysis_records)
+        supplemental_services(report, analysis_records)
+        nikto_checks(report, analysis_records)
         local_audit(report)
-        extended_records = extended_scans(report, hosts)
+        if focused_mode:
+            report.write(
+                "Дополнительные full TCP/UDP sweep пропущены: для выбранных устройств "
+                "они уже выполнены на полном TCP-диапазоне и UDP top-100."
+            )
+            extended_records = []
+        else:
+            extended_records = extended_scans(report, hosts)
         if extended_records:
+            persist_scan_results(
+                report, store, run_tag,
+                ", ".join(device_targets if focused_mode else hosts),
+                "extended-tcp-udp", extended_records, 0,
+            )
+            analysis_records = merge_service_records(analysis_records, extended_records)
             potential_entry_points(report, extended_records)
             safe_nse(report, extended_records)
+        records = analysis_records
+
+    device_findings = persist_findings(report, store, run_tag, records)
+    if device_findings:
+        report.write(f"Правил анализа экспозиции сработало: {len(device_findings)}.")
+    else:
+        report.write("По обнаруженным службам автоматические правила экспозиции не сработали; это не доказывает отсутствие уязвимостей.")
 
     write_summary(report, interface, scopes, hosts, records, pcap)
+    if store is not None:
+        try:
+            counts = store.counts()
+            report.section("SQLITE EVIDENCE ARCHIVE SUMMARY")
+            for key, value in counts.items():
+                report.write(f"{key}: {value}")
+            report.write(f"Находок текущего запуска: {len(store.findings(run_tag))}")
+            store.finish_assessment(run_tag, "completed")
+            store.checkpoint()
+            report.write(f"Persistent local archive: {store.path}")
+        except Exception as exc:
+            report.write(f"SQLite finalization error: {type(exc).__name__}: {exc}")
     return 0

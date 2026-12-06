@@ -102,3 +102,119 @@ def test_clear_all_removes_all_database_sections(tmp_path):
     }
     assert store.services() == []
     assert store.scan_runs() == []
+
+
+def test_persists_dns_tls_packet_metadata_and_finding(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    store.packet_many([{
+        "time": "2026-01-01T00:00:00Z", "number": 1,
+        "src": "192.0.2.1", "dst": "198.51.100.2",
+        "protocol": "tls", "length": 90,
+        "dns_names": ["example.org"], "tls_names": ["www.example.org"],
+        "category": "tls",
+    }])
+    packet = store.recent_packets(1)[0]
+    assert packet["dns_names"] == '["example.org"]'
+    assert packet["tls_names"] == '["www.example.org"]'
+    assert packet["category"] == "tls"
+
+    store.start_assessment("run-1", "eth0", ["192.0.2.0/24"], "capture.pcapng")
+    store.record_finding("run-1", "192.0.2.1", {
+        "category": "service", "severity": "high", "title": "Telnet visible",
+        "confidence": "medium", "evidence": "tcp/23 open",
+        "recommendation": "disable telnet",
+    })
+    assert store.findings("run-1")[0]["evidence"] == "tcp/23 open"
+    store.finish_assessment("run-1", "completed")
+    assert store.assessments()[0]["status"] == "completed"
+
+
+def test_compares_scan_results_with_persistent_inventory_baseline(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    current = [{
+        "address": "192.0.2.10",
+        "hostname": "new-host",
+        "mac": "aa:bb:cc:dd:ee:ff",
+        "services": [
+            {"protocol": "tcp", "port": 23, "state": "open",
+             "name": "telnet", "product": "BusyBox", "version": "1.0"},
+        ],
+    }]
+    first = store.compare_inventory(current)
+    assert [item["category"] for item in first] == ["inventory", "inventory"]
+    assert "новое сетевое устройство" in first[0]["title"].lower()
+    assert "новая открытая" in first[1]["title"].lower()
+
+    store.record_nmap_results(
+        "192.0.2.0/24", "baseline", current, 0, "2026-01-01T00:00:00+00:00"
+    )
+    changed = [{
+        "address": "192.0.2.10",
+        "services": [
+            {"protocol": "tcp", "port": 23, "state": "open",
+             "name": "telnet", "product": "BusyBox", "version": "2.0"},
+        ],
+    }]
+    delta = store.compare_inventory(changed)
+    assert len(delta) == 1
+    assert delta[0]["title"] == "Изменился fingerprint сетевой службы"
+    assert "1.0" in delta[0]["evidence"]
+    assert "2.0" in delta[0]["evidence"]
+
+
+def test_baseline_detects_service_no_longer_open(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    host = {
+        "address": "192.0.2.30",
+        "services": [
+            {"protocol": "tcp", "port": 22, "state": "open",
+             "name": "ssh", "product": "OpenSSH", "version": "9.0"},
+        ],
+    }
+    store.record_nmap_results(
+        "192.0.2.0/24", "baseline", [host], 0, "2026-01-01T00:00:00+00:00"
+    )
+    later = {
+        "address": "192.0.2.30",
+        "services": [
+            {"protocol": "tcp", "port": 22, "state": "closed",
+             "name": "ssh", "product": "OpenSSH", "version": "9.0"},
+        ],
+    }
+    findings = store.compare_inventory([later])
+    assert len(findings) == 1
+    assert findings[0]["title"] == "Служба больше не определяется как открытая"
+    assert findings[0]["subject"] == "192.0.2.30"
+
+
+def test_default_archive_directory_and_database_are_private(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    store = Store()
+    import pathlib
+    parent = pathlib.Path(store.path).parent
+    assert parent.stat().st_mode & 0o777 == 0o700
+    assert pathlib.Path(store.path).stat().st_mode & 0o777 == 0o600
+
+
+def test_baseline_detects_service_reopening(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    host = {
+        "address": "192.0.2.40",
+        "services": [
+            {"protocol": "tcp", "port": 443, "state": "closed",
+             "name": "https", "product": "nginx", "version": "1.24"},
+        ],
+    }
+    store.record_nmap_results(
+        "192.0.2.0/24", "baseline", [host], 0, "2026-01-01T00:00:00+00:00"
+    )
+    current = {
+        "address": "192.0.2.40",
+        "services": [
+            {"protocol": "tcp", "port": 443, "state": "open",
+             "name": "https", "product": "nginx", "version": "1.24"},
+        ],
+    }
+    findings = store.compare_inventory([current])
+    assert len(findings) == 1
+    assert findings[0]["title"] == "Сетевая служба снова стала доступной"
