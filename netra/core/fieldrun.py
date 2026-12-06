@@ -1765,7 +1765,7 @@ def write_summary(
         for script in host.get("host_scripts", []):
             report.write(f"  NSE {script.get('id', '')}: {script.get('output', '')}")
     report.write(f"Размер исходного PCAPNG: {pcap.stat().st_size if pcap.exists() else 0} байт")
-    report.write("Файлы сессии: report.txt и traffic_capture.pcapng.")
+    report.write("Файлы сессии: report.txt, traffic_capture.pcapng и network_map.html.")
     report.write("SQLite хранит метаданные пакетов, инвентарь, службы, сессии и доказательные находки отдельно от каталога сессии.")
     report.write("Признаки экспозиции и эвристики требуют проверки; сами по себе они не подтверждают CVE или компрометацию.")
     report.write("Не запускались exploit-модули, payload, подбор паролей, brute force, deauth, инъекции или DoS.")
