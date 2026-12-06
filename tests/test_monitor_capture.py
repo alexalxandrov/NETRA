@@ -67,3 +67,87 @@ def test_monitor_capture_passes_exact_duration_and_stores_ap_inventory(tmp_path,
     assert report.wifi_networks[0]["ssid"] == "CafeOpen"
     assert report.wifi_networks[0]["is_open"] is True
     assert any(label == "Stop monitor mode" for label, *_ in report.calls)
+
+
+def test_open_ap_association_requires_permission_and_uses_selected_bssid(monkeypatch):
+    report = FakeReport()
+    approvals = iter([True, True])
+    prompts = []
+    monkeypatch.setattr(fieldrun.shutil, "which", lambda name: "/usr/bin/nmcli" if name == "nmcli" else None)
+    monkeypatch.setattr(fieldrun, "yes_no", lambda prompt: (prompts.append(prompt), next(approvals))[1])
+    monkeypatch.setattr(fieldrun, "detect_scopes", lambda _report, _interface: ["192.168.88.0/24"])
+    monkeypatch.setattr(fieldrun, "select_scopes", lambda _report, scopes: scopes)
+
+    scopes = fieldrun.connect_to_open_access_point(
+        report,
+        "wlan0",
+        {
+            "ssid": "LabOpen",
+            "bssid": "aa:bb:cc:dd:ee:01",
+            "is_open": True,
+            "security": "OPN",
+        },
+    )
+
+    assert scopes == ["192.168.88.0/24"]
+    assert len(prompts) == 2
+    join = next(call for call in report.calls if call[0] == "Associate to operator-selected open AP")
+    command = join[1]
+    assert "LabOpen" in command
+    assert "aa:bb:cc:dd:ee:01" in command
+    assert "wlan0" in command
+
+
+def test_protected_ap_is_never_associated_by_open_ap_helper(monkeypatch):
+    report = FakeReport()
+    monkeypatch.setattr(fieldrun.shutil, "which", lambda _name: "/usr/bin/nmcli")
+    scopes = fieldrun.connect_to_open_access_point(
+        report,
+        "wlan0",
+        {
+            "ssid": "Protected",
+            "bssid": "aa:bb:cc:dd:ee:02",
+            "is_open": False,
+            "security": "WPA2 CCMP PSK",
+        },
+    )
+    assert scopes == []
+    assert report.calls == []
+
+
+def test_disconnected_wifi_adapter_without_ipv4_is_still_selectable(monkeypatch):
+    class InterfaceReport:
+        def __init__(self):
+            self.output = []
+
+        def section(self, _title):
+            pass
+
+        def write(self, value=""):
+            self.output.append(value)
+
+        def capture_command(self, label, command, timeout=300):
+            if label == "List Linux network interfaces":
+                return 0, '[{"ifname":"wlan1","operstate":"DOWN"},{"ifname":"eth0","operstate":"UP"}]', ""
+            if label == "List TShark capture devices":
+                return 0, "1. wlan1\\n2. eth0\\n", ""
+            raise AssertionError(label)
+
+    def probe(command, timeout=10):
+        if command == ["ip", "-j", "-4", "addr", "show"]:
+            return 0, "[]"
+        if command == ["iw", "dev"]:
+            return 0, "phy#0\\n\\tInterface wlan1\\n\\t\\ttype managed\\n"
+        if command == ["ip", "-j", "route", "show", "default"]:
+            return 0, "[]"
+        raise AssertionError(command)
+
+    report = InterfaceReport()
+    monkeypatch.setattr(fieldrun, "_probe", probe)
+    monkeypatch.setattr(fieldrun, "prompt_integer", lambda *_args: 1)
+
+    interface, wireless = fieldrun.select_interface(report)
+
+    assert interface == "wlan1"
+    assert wireless is True
+    assert any("wlan1 | DOWN | Wi-Fi | IPv4 не назначен" in line for line in report.output)
