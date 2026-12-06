@@ -40,7 +40,9 @@ def test_specific_ip_must_be_in_discovered_inventory():
 
 
 def test_packet_filter_matches_both_directions_for_ipv4_and_ipv6():
-    assert packet_display_filter("192.0.2.10") == "ip.addr == 192.0.2.10"
+    assert "ip.addr == 192.0.2.10" in packet_display_filter("192.0.2.10")
+    assert "arp.src.proto_ipv4 == 192.0.2.10" in packet_display_filter("192.0.2.10")
+    assert "arp.dst.proto_ipv4 == 192.0.2.10" in packet_display_filter("192.0.2.10")
     assert packet_display_filter("2001:db8::10") == "ipv6.addr == 2001:db8::10"
 
 
