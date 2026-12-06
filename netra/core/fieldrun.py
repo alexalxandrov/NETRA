@@ -35,7 +35,7 @@ from .device_analysis import (
 )
 from .dashboard import write_dashboard
 
-VERSION = "0.8.1"
+VERSION = "0.9.0"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -2052,6 +2052,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
     analyze_capture(report, pcap, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
 
     packet_summary: dict[str, Any] = {}
+    traffic_findings: list[dict[str, Any]] = []
     try:
         index_rc, packet_summary = index_capture(
             pcap, store, report, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials
