@@ -12,6 +12,7 @@ from .database import Store
 from .decryption import redact_tshark_command, tshark_decryption_options
 from .intelligence import PacketAccumulator
 from .packet import FIELDS, classify_packet, parse_tshark_line
+from .explain import explain_packet
 
 
 def index_capture(
@@ -55,6 +56,7 @@ def index_capture(
     accumulator = PacketAccumulator()
     stored = 0
     batch: list[dict] = []
+    detail_batch: list[str] = []
 
     with tempfile.TemporaryFile(mode="w+b") as stderr_file:
         try:
@@ -85,6 +87,11 @@ def index_capture(
                 row["category"] = classify_packet(row)
                 accumulator.add(row)
                 batch.append(row)
+                if getattr(report, "packet_detail", False):
+                    detail_batch.append(explain_packet(row))
+                if len(detail_batch) >= 250:
+                    report.write_raw("\n".join(detail_batch) + "\n")
+                    detail_batch.clear()
                 if len(batch) >= batch_size:
                     store.packet_many(batch)
                     store.observe_arp_devices(batch)
@@ -143,6 +150,9 @@ def index_capture(
         store.packet_many(batch)
         store.observe_arp_devices(batch)
         stored += len(batch)
+    if detail_batch:
+        report.write_raw("\n".join(detail_batch) + "\n")
+        detail_batch.clear()
     summary = accumulator.summary()
     report.write(f"TShark indexing exit code: {rc}")
     if interrupted:
