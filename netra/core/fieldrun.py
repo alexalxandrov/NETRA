@@ -30,7 +30,7 @@ from .device_analysis import (
     summarize_device_findings,
 )
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -96,6 +96,24 @@ class Report:
             self.stream.flush()
 
     def section(self, title: str) -> None:
+        translations = {
+            "NETRA FIELD SESSION": "СЕАНС NETRA",
+            "KALI TOOLCHAIN INVENTORY": "ИНВЕНТАРИЗАЦИЯ ИНСТРУМЕНТОВ",
+            "INSTALLED PACKAGE DATABASE": "УСТАНОВЛЕННЫЕ ПАКЕТЫ",
+            "MISSING TOOL INSTALLATION": "УСТАНОВКА ОТСУТСТВУЮЩИХ ИНСТРУМЕНТОВ",
+            "POST-INSTALL CHECK": "ПРОВЕРКА ПОСЛЕ УСТАНОВКИ",
+            "INTERFACE SELECTION": "ВЫБОР СЕТЕВОГО ИНТЕРФЕЙСА",
+            "PHASE 2 — OFFLINE DPI AND PCAPNG ANALYSIS": "ЭТАП 2 — АНАЛИЗ ЗАХВАТА И DPI",
+            "PHASE 3 — NMAP HOST DISCOVERY (NO PORTS)": "ЭТАП 3 — ОБНАРУЖЕНИЕ УСТРОЙСТВ",
+            "PHASE 4 — FAST TCP SERVICE INVENTORY": "ЭТАП 4 — БЫСТРАЯ ИНВЕНТАРИЗАЦИЯ TCP-СЛУЖБ",
+            "FOCUSED DEVICE ANALYSIS": "УГЛУБЛЁННЫЙ АНАЛИЗ ВЫБРАННЫХ УСТРОЙСТВ",
+            "ACTIVE LOCAL NETWORK ASSESSMENT": "АКТИВНАЯ ПРОВЕРКА ЛОКАЛЬНОЙ СЕТИ",
+            "OPTIONAL TLS DECRYPTION": "РАСШИФРОВКА TLS (ПО ЖЕЛАНИЮ)",
+            "OPTIONAL WPA/WPA2 DECRYPTION": "РАСШИФРОВКА WPA/WPA2 (ПО ЖЕЛАНИЮ)",
+            "ИТОГОВАЯ ОЦЕНКА": "ИТОГОВЫЙ ОТЧЁТ",
+            "SQLITE EVIDENCE ARCHIVE SUMMARY": "СВОДКА ЛОКАЛЬНОГО АРХИВА SQLITE",
+        }
+        title = translations.get(title, title)
         line = "═" * 14 + f" {title} " + "═" * 14
         self.write("\n" + line)
         print(f"\n\033[96m\033[1m{line}\033[0m")
@@ -463,11 +481,25 @@ def offer_install(report: Report, missing: dict[str, list[str]]) -> None:
     if not shutil.which("apt-get") or not shutil.which("sudo"):
         report.write("APT or sudo unavailable; install missing packages manually.")
         return
-    report.stream_command("APT update", ["sudo", "apt-get", "update"], timeout=900)
-    report.stream_command(
-        "Install all missing recommended packages",
+    update_rc = report.stream_command(
+        "Обновление индексов APT",
+        ["sudo", "apt-get", "update"], timeout=900,
+    )
+    if update_rc != 0:
+        report.write(
+            f"УСТАНОВКА ОСТАНОВЛЕНА: apt-get update завершился с кодом {update_rc}. "
+            "Установка пакетов не запускалась; проверьте сеть, репозитории и права sudo."
+        )
+        return
+    install_rc = report.stream_command(
+        "Установка отсутствующих диагностических пакетов",
         ["sudo", "apt-get", "install", "-y", *packages], timeout=3600,
     )
+    if install_rc != 0:
+        report.write(
+            f"УСТАНОВКА ЗАВЕРШИЛАСЬ С ОШИБКОЙ: apt-get install exit={install_rc}. "
+            "Состав пакетов после установки будет проверен ниже."
+        )
     report.section("POST-INSTALL CHECK")
     for package, binaries in PACKAGE_TOOLS.items():
         absent = [name for name in binaries if not shutil.which(name)]
