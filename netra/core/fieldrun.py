@@ -22,6 +22,7 @@ from typing import TextIO
 from .toolbox import TOOL_CATALOG
 from .capture_index import index_capture
 from .database import Store
+from .decryption import redact_tshark_command, tshark_decryption_options
 from .intelligence import findings_from_packet_summary, render_intelligence
 from .device_analysis import (
     choose_analysis_targets, traffic_analysis_commands,
@@ -219,7 +220,7 @@ class Report:
         *, interrupt_on_timeout: bool = False,
     ) -> int:
         self.write(f"\n[COMMAND] {label}")
-        self.write("$ " + shlex.join(command))
+        self.write("$ " + shlex.join(redact_tshark_command(command)))
         print(f"\033[96m[RUN]\033[0m {label}")
         started = time.monotonic()
         started_at = dt.datetime.now().astimezone().isoformat()
