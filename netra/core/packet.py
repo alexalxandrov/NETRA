@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import re
+import subprocess
 from datetime import datetime, timezone
 
 FIELDS = [
@@ -22,6 +23,18 @@ FIELDS = [
     "dhcp.option.hostname", "dhcp.option.vendor_class_id", "dhcp.type",
     "dns.a", "dns.aaaa", "dns.flags.response", "nbns.name",
     "ftp.request.command", "ssh.protocol", "smb2.cmd", "sip.Method",
+    "wlan.ta", "wlan.ra", "wlan.fc.type", "wlan.ssid",
+    "wlan.ds.current_channel", "wlan.fixed.capabilities.privacy",
+    "wlan.rsn.akms.type", "wlan.rsn.pcs.type",
+    "lldp.system.name", "lldp.system.desc", "lldp.chassis.id", "lldp.port.id",
+    "cdp.deviceid", "cdp.platform", "cdp.software_version",
+    "dhcp.option.request_list", "dhcp.option.domain_name",
+    "dns.ptr.domain_name", "ssdp.server",
+    "snmp.name", "snmp.value.oid", "snmp.value.string",
+    "ntp.flags.mode", "mqtt.msgtype", "mqtt.clientid", "stun.type",
+    "tcp.analysis.retransmission", "tcp.analysis.duplicate_ack",
+    "tcp.analysis.out_of_order", "tcp.analysis.zero_window",
+    "ip.dsfield.dscp", "ip.dsfield.ecn",
 ]
 BASE_FIELD_COUNT = 15
 LEGACY_FIELD_COUNT = 21
@@ -55,6 +68,17 @@ def classify_packet(row: dict) -> str:
         return "warning"
     if protocol in {"telnet", "ftp", "ftp-data", "pop", "pop3", "imap", "smtp"} or ports & {21, 23, 25, 110, 143}:
         return "plaintext"
+    if "wlan" in stack:
+        frame_type = str(row.get("wlan_fc_type") or "").strip()
+        if "eapol" in stack:
+            return "wifi_authentication"
+        if frame_type == "0":
+            return "wifi_management"
+        if frame_type == "1":
+            return "wifi_control"
+        if frame_type == "2":
+            protected = str(row.get("wlan_protected") or "").strip().lower()
+            return "wifi_encrypted" if protected in {"1", "true", "yes", "set"} else "wifi_data"
     # A generic data record on TCP/443 is still not proof that TLS was decoded.
     if "wlan" in stack and (protocol == "data" or "data" in stack):
         protected = str(row.get("wlan_protected") or "").strip().lower()
@@ -86,36 +110,116 @@ def classify_packet(row: dict) -> str:
     return "normal"
 
 
-def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
-    """Parse one TShark -T fields TSV record; malformed rows are ignored."""
+def decode_wifi_ssid(value: str) -> str:
+    """Decode TShark's hex-rendered SSID field when it is unambiguously hex."""
+    raw = str(value or "").strip()
+    if len(raw) >= 2 and len(raw) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", raw) and any(ch.isdigit() for ch in raw):
+        try:
+            decoded = bytes.fromhex(raw).decode("utf-8", "replace")
+            if decoded and all(char.isprintable() for char in decoded):
+                return decoded
+        except ValueError:
+            pass
+    return raw
+
+
+def get_supported_tshark_fields(binary: str = "tshark") -> list[str]:
+    """Use only fields advertised by the installed Wireshark build.
+
+    This prevents one newer/optional field from making an otherwise valid full
+    capture index fail on an older Kali/Debian TShark version.
+    """
+    try:
+        result = subprocess.run(
+            [binary, "-G", "fields"], capture_output=True, text=True,
+            errors="replace", timeout=45, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return list(FIELDS)
+    if result.returncode != 0 or not result.stdout:
+        return list(FIELDS)
+    available = set()
+    for line in result.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[0] == "F":
+            available.add(parts[2])
+    mandatory = FIELDS[:BASE_FIELD_COUNT]
+    if not all(field in available for field in mandatory):
+        return list(FIELDS)
+    selected = [field for field in FIELDS if field in available]
+    return selected if len(selected) >= BASE_FIELD_COUNT else list(FIELDS)
+
+
+def parse_tshark_line(
+    line: str, source_file: str = "", fields: list[str] | tuple[str, ...] | None = None
+) -> dict | None:
+    """Parse one TShark TSV row using its exact requested field order.
+
+    L2-only Wi-Fi frames are retained even when no Ethernet/IP source exists.
+    Frames with no endpoint are still retained when TShark identified a frame
+    number or protocol stack.
+    """
     try:
         values = next(csv.reader([line], delimiter="\t", quotechar='"'))
-        if len(values) < BASE_FIELD_COUNT:
+        field_order = list(fields or FIELDS)
+        if len(values) < min(BASE_FIELD_COUNT, len(field_order)):
             return None
-        (number, stamp, eth_src, eth_dst, ip_src, ip_dst, ip6_src, ip6_dst,
-         protocols, length, info, tcp_sp, tcp_dp, udp_sp, udp_dp) = values[:15]
-        arp_values = (values[15:19] + ["", "", "", ""])[:4]
-        arp_src_ip, arp_src_mac, arp_dst_ip, arp_dst_mac = arp_values
-        dns_names = [item for item in (values[19].split(",") if len(values) > 19 else []) if item]
-        tls_names = [item for item in (values[20].split(",") if len(values) > 20 else []) if item]
-        extra = dict(zip(EXTRA_FIELDS, values[LEGACY_FIELD_COUNT:]))
+        field_map = {
+            name: values[index] for index, name in enumerate(field_order)
+            if index < len(values)
+        }
+
+        def value(name: str) -> str:
+            return str(field_map.get(name) or "")
+
+        number = value("frame.number")
+        stamp = value("frame.time_epoch")
+        eth_src, eth_dst = value("eth.src"), value("eth.dst")
+        ip_src, ip_dst = value("ip.src"), value("ip.dst")
+        ip6_src, ip6_dst = value("ipv6.src"), value("ipv6.dst")
+        protocols = value("frame.protocols")
+        length, info = value("frame.len"), value("_ws.col.info")
+        tcp_sp, tcp_dp = value("tcp.srcport"), value("tcp.dstport")
+        udp_sp, udp_dp = value("udp.srcport"), value("udp.dstport")
+        arp_src_ip, arp_src_mac = value("arp.src.proto_ipv4"), value("arp.src.hw_mac")
+        arp_dst_ip, arp_dst_mac = value("arp.dst.proto_ipv4"), value("arp.dst.hw_mac")
+        dns_names = [item for item in value("dns.qry.name").split(",") if item]
+        tls_names = [item for item in value("tls.handshake.extensions_server_name").split(",") if item]
+        extra = {name: value(name) for name in EXTRA_FIELDS if name in field_map}
+
         try:
             stamp = datetime.fromtimestamp(float(stamp), timezone.utc).isoformat(timespec="microseconds")
         except (ValueError, OverflowError, OSError):
             pass
-        src = ip_src or ip6_src or eth_src
-        dst = ip_dst or ip6_dst or eth_dst
-        if not src and not dst:
+
+        wlan_sa = value("wlan.sa")
+        wlan_da = value("wlan.da")
+        wlan_ta = value("wlan.ta")
+        wlan_ra = value("wlan.ra")
+        wlan_bssid = value("wlan.bssid")
+        # IEEE 802.11 does not have Ethernet eth.src/eth.dst fields.
+        src_mac = eth_src or wlan_sa or wlan_ta
+        dst_mac = eth_dst or wlan_da or wlan_ra
+        src = ip_src or ip6_src or eth_src or wlan_sa or wlan_ta
+        dst = ip_dst or ip6_dst or eth_dst or wlan_da or wlan_ra
+        if not src and not dst and not (number or protocols):
             return None
+
         protocol = protocols.split(":")[-1] if protocols else "UNKNOWN"
         src_port = tcp_sp or udp_sp
         dst_port = tcp_dp or udp_dp
+        wlan_fc_type = value("wlan.fc.type")
+        wlan_subtype = value("wlan.fc.type_subtype")
+        wlan_ssid = decode_wifi_ssid(value("wlan.ssid"))
+        wlan_channel = value("wlan.ds.current_channel")
+        signal = value("radiotap.dbm_antsignal")
+        frequency = value("radiotap.channel.freq")
         return {
             "number": int(number) if number.isdigit() else None,
             "time": stamp, "src": src, "dst": dst, "protocol": protocol,
             "length": int(length) if length.isdigit() else 0,
             "info": info[:1000], "source_file": source_file,
-            "src_mac": eth_src, "dst_mac": eth_dst,
+            "src_mac": src_mac, "dst_mac": dst_mac,
             "arp_src_ip": arp_src_ip, "arp_src_mac": arp_src_mac,
             "arp_dst_ip": arp_dst_ip, "arp_dst_mac": arp_dst_mac,
             "protocol_stack": protocols,
@@ -140,14 +244,17 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
             "http_status": [x for x in extra.get("http.response.code", "").split(",") if x],
             "quic_versions": [x for x in extra.get("quic.version", "").split(",") if x],
             "icmp_type": extra.get("icmp.type") or extra.get("icmpv6.type") or "",
-            "wlan_sa": extra.get("wlan.sa", ""),
-            "wlan_da": extra.get("wlan.da", ""),
-            "wlan_bssid": extra.get("wlan.bssid", ""),
-            "wlan_subtype": extra.get("wlan.fc.type_subtype", ""),
+            "wlan_sa": wlan_sa, "wlan_da": wlan_da,
+            "wlan_ta": wlan_ta, "wlan_ra": wlan_ra,
+            "wlan_bssid": wlan_bssid,
+            "wlan_subtype": wlan_subtype,
+            "wlan_fc_type": wlan_fc_type,
+            "wlan_ssid": wlan_ssid,
+            "wlan_channel": wlan_channel,
             "wlan_protected": extra.get("wlan.fc.protected", ""),
             "wlan_sequence": extra.get("wlan.seq", ""),
-            "wifi_signal": extra.get("radiotap.dbm_antsignal", ""),
-            "wifi_frequency": extra.get("radiotap.channel.freq", ""),
+            "wifi_signal": signal,
+            "wifi_frequency": frequency,
             "eapol_type": extra.get("eapol.type", ""),
             "http_user_agents": [x for x in extra.get("http.user_agent", "").split(",") if x],
             "http_versions": [x for x in extra.get("http.request.version", "").split(",") if x],
@@ -165,15 +272,39 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
             "ssh_versions": [x for x in extra.get("ssh.protocol", "").split(",") if x],
             "smb2_commands": [x for x in extra.get("smb2.cmd", "").split(",") if x],
             "sip_methods": [x for x in extra.get("sip.Method", "").split(",") if x],
+            "lldp_system_names": [x for x in extra.get("lldp.system.name", "").split(",") if x],
+            "lldp_system_descriptions": [x for x in extra.get("lldp.system.desc", "").split(",") if x],
+            "lldp_chassis_ids": [x for x in extra.get("lldp.chassis.id", "").split(",") if x],
+            "lldp_port_ids": [x for x in extra.get("lldp.port.id", "").split(",") if x],
+            "cdp_device_ids": [x for x in extra.get("cdp.deviceid", "").split(",") if x],
+            "cdp_platforms": [x for x in extra.get("cdp.platform", "").split(",") if x],
+            "cdp_software_versions": [x for x in extra.get("cdp.software_version", "").split(",") if x],
+            "dhcp_request_lists": [x for x in extra.get("dhcp.option.request_list", "").split(",") if x],
+            "dhcp_domains": [x for x in extra.get("dhcp.option.domain_name", "").split(",") if x],
+            "dns_ptr_names": [x for x in extra.get("dns.ptr.domain_name", "").split(",") if x],
+            "ssdp_servers": [x for x in extra.get("ssdp.server", "").split(",") if x],
+            "snmp_names": [x for x in extra.get("snmp.name", "").split(",") if x],
+            "snmp_oids": [x for x in extra.get("snmp.value.oid", "").split(",") if x],
+            "snmp_strings": [x for x in extra.get("snmp.value.string", "").split(",") if x],
+            "ntp_modes": [x for x in extra.get("ntp.flags.mode", "").split(",") if x],
+            "mqtt_types": [x for x in extra.get("mqtt.msgtype", "").split(",") if x],
+            "mqtt_client_ids": [x for x in extra.get("mqtt.clientid", "").split(",") if x],
+            "stun_types": [x for x in extra.get("stun.type", "").split(",") if x],
+            "tcp_analysis": {
+                name: extra.get(name, "") for name in (
+                    "tcp.analysis.retransmission", "tcp.analysis.duplicate_ack",
+                    "tcp.analysis.out_of_order", "tcp.analysis.zero_window",
+                ) if extra.get(name, "")
+            },
+            "dscp": extra.get("ip.dsfield.dscp", ""),
             "decoded_fields": extra,
         }
     except (ValueError, csv.Error, IndexError):
         return None
 
-
-def parse_tshark_output(raw: str, source_file: str = "") -> list[dict]:
+def parse_tshark_output(raw: str, source_file: str = "", fields=None) -> list[dict]:
     return [row for line in raw.splitlines()
-            if (row := parse_tshark_line(line, source_file)) is not None]
+            if (row := parse_tshark_line(line, source_file, fields=fields)) is not None]
 
 
 class TsharkStreamParser:
@@ -181,7 +312,7 @@ class TsharkStreamParser:
     def __init__(self):
         self.buffer = ""
 
-    def feed(self, chunk: str, source_file: str = "", final: bool = False) -> list[dict]:
+    def feed(self, chunk: str, source_file: str = "", final: bool = False, fields=None) -> list[dict]:
         self.buffer += chunk
         parts = self.buffer.split("\n")
         if final:
@@ -192,7 +323,7 @@ class TsharkStreamParser:
             self.buffer = parts[-1]
         rows = []
         for line in complete:
-            row = parse_tshark_line(line.rstrip("\r"), source_file)
+            row = parse_tshark_line(line.rstrip("\r"), source_file, fields=fields)
             if row is not None:
                 rows.append(row)
         return rows

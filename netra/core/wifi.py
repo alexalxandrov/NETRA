@@ -3,6 +3,9 @@ from __future__ import annotations
 import csv
 import io
 import re
+import shutil
+import subprocess
+from pathlib import Path
 
 
 _MAC = re.compile(r"^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
@@ -182,3 +185,82 @@ def select_captured_network(
                         print(f"    … ещё {len(clients) - 40} клиентов в отчёте")
                 return selected
         print(f"Введите 0 или номер от 1 до {len(networks)}.")
+
+
+def discover_networks_from_pcap(pcap: str | Path) -> list[dict]:
+    """Build a minimal AP/client inventory directly from 802.11 management frames."""
+    if not shutil.which("tshark"):
+        return []
+    command = [
+        "tshark", "-n", "-r", str(pcap),
+        "-Y", "wlan.fc.type == 0 && wlan.bssid",
+        "-T", "fields", "-E", "separator=\t", "-E", "occurrence=a",
+        "-e", "wlan.bssid", "-e", "wlan.ssid", "-e", "wlan.fc.type_subtype",
+    ]
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, errors="replace",
+            timeout=45, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    from .packet import decode_wifi_ssid
+    networks: dict[str, dict] = {}
+    for line in result.stdout.splitlines():
+        values = line.split("\t")
+        if not values:
+            continue
+        for bssid in [x.lower() for x in values[0].split(",") if _MAC.fullmatch(x.lower())]:
+            ap = networks.setdefault(bssid, {
+                "ssid": "", "bssid": bssid, "channel": None, "frequency": None,
+                "security": "UNKNOWN", "is_open": False, "signal_dbm": None,
+                "beacons": 0, "data_count": 0, "captured_frames": 0, "clients": [],
+                "source": "pcapng-management-fallback",
+            })
+            ssids = values[1].split(",") if len(values) > 1 else []
+            if ssids and ssids[0]:
+                ap["ssid"] = decode_wifi_ssid(ssids[0])
+            ap["captured_frames"] += 1
+            subtype = values[2].split(",")[0] if len(values) > 2 else ""
+            if subtype in {"0x0008", "8"}:
+                ap["beacons"] += 1
+
+    # Associate observed transmitter/source MACs with the AP where possible.
+    client_command = [
+        "tshark", "-n", "-r", str(pcap),
+        "-Y", "wlan.bssid && (wlan.sa || wlan.ta)",
+        "-T", "fields", "-E", "separator=\t", "-E", "occurrence=a",
+        "-e", "wlan.bssid", "-e", "wlan.sa", "-e", "wlan.ta",
+    ]
+    try:
+        clients_result = subprocess.run(
+            client_command, capture_output=True, text=True, errors="replace",
+            timeout=45, check=False,
+        )
+        if clients_result.returncode == 0:
+            for line in clients_result.stdout.splitlines():
+                values = line.split("\t")
+                if len(values) < 2:
+                    continue
+                bssid = values[0].split(",")[0].lower()
+                parent = networks.get(bssid)
+                if not parent:
+                    continue
+                candidates = []
+                for field in values[1:]:
+                    candidates.extend(x.lower() for x in field.split(","))
+                for mac in candidates:
+                    if not _MAC.fullmatch(mac) or mac == bssid:
+                        continue
+                    if mac.startswith("ff:ff:ff:") or mac[0:2] in {"01", "33"}:
+                        continue
+                    if not any(item.get("mac") == mac for item in parent["clients"]):
+                        parent["clients"].append({
+                            "mac": mac, "signal_dbm": None, "packets": 1,
+                            "bssid": bssid, "probed_ssids": [],
+                        })
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return sorted(networks.values(), key=lambda item: (item["ssid"].casefold(), item["bssid"]))

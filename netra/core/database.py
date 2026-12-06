@@ -50,7 +50,11 @@ class Store:
                 src TEXT, dst TEXT, protocol TEXT, length INTEGER,
                 info TEXT, source_file TEXT, src_port INTEGER, dst_port INTEGER,
                 dns_names TEXT NOT NULL DEFAULT '[]', tls_names TEXT NOT NULL DEFAULT '[]',
-                category TEXT NOT NULL DEFAULT ''
+                category TEXT NOT NULL DEFAULT '',
+                run_tag TEXT NOT NULL DEFAULT '',
+                src_mac TEXT NOT NULL DEFAULT '',
+                dst_mac TEXT NOT NULL DEFAULT '',
+                wlan_bssid TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL,
@@ -77,7 +81,23 @@ class Store:
                 channel INTEGER, frequency INTEGER, signal INTEGER, security TEXT,
                 in_use INTEGER NOT NULL DEFAULT 0,
                 first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'nmcli-cache'
+                source TEXT NOT NULL DEFAULT 'nmcli-cache',
+                vendor TEXT NOT NULL DEFAULT '',
+                run_tag TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS network_observations (
+                run_tag TEXT NOT NULL, bssid TEXT NOT NULL, ssid TEXT,
+                channel INTEGER, frequency INTEGER, signal INTEGER, security TEXT,
+                vendor TEXT NOT NULL DEFAULT '', clients TEXT NOT NULL DEFAULT '[]',
+                captured_frames INTEGER NOT NULL DEFAULT 0,
+                first_seen TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'pcapng',
+                PRIMARY KEY(run_tag,bssid)
+            );
+            CREATE TABLE IF NOT EXISTS mac_observations (
+                run_tag TEXT NOT NULL, mac TEXT NOT NULL, vendor TEXT NOT NULL DEFAULT '',
+                frames INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT 'observed',
+                source TEXT NOT NULL DEFAULT 'pcapng',
+                PRIMARY KEY(run_tag,mac,role)
             );
             CREATE INDEX IF NOT EXISTS idx_packets_ts ON packets(ts);
             CREATE INDEX IF NOT EXISTS idx_packets_src ON packets(src);
@@ -107,12 +127,30 @@ class Store:
             if "dst_port" not in packet_columns:
                 db.execute("ALTER TABLE packets ADD COLUMN dst_port INTEGER")
             for column, declaration in (
+                ("run_tag", "TEXT NOT NULL DEFAULT ''"),
+                ("src_mac", "TEXT NOT NULL DEFAULT ''"),
+                ("dst_mac", "TEXT NOT NULL DEFAULT ''"),
+                ("wlan_bssid", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in packet_columns:
+                    db.execute(f"ALTER TABLE packets ADD COLUMN {column} {declaration}")
+            for column, declaration in (
                 ("dns_names", "TEXT NOT NULL DEFAULT '[]'"),
                 ("tls_names", "TEXT NOT NULL DEFAULT '[]'"),
                 ("category", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column not in packet_columns:
                     db.execute(f"ALTER TABLE packets ADD COLUMN {column} {declaration}")
+            network_columns = {row["name"] for row in db.execute("PRAGMA table_info(networks)")}
+            for column, declaration in (
+                ("vendor", "TEXT NOT NULL DEFAULT ''"),
+                ("run_tag", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in network_columns:
+                    db.execute(f"ALTER TABLE networks ADD COLUMN {column} {declaration}")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_packets_run_tag ON packets(run_tag)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_network_observations_run ON network_observations(run_tag)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_mac_observations_run ON mac_observations(run_tag)")
             device_columns = {row["name"] for row in db.execute("PRAGMA table_info(devices)")}
             if "os_guess" not in device_columns:
                 db.execute("ALTER TABLE devices ADD COLUMN os_guess TEXT")
@@ -174,7 +212,7 @@ class Store:
     def packet(self, row: dict):
         self.packet_many([row])
 
-    def packet_many(self, rows: list[dict]):
+    def packet_many(self, rows: list[dict], run_tag: str = ""):
         if not rows:
             return
         now = datetime.now(timezone.utc).isoformat()
@@ -193,7 +231,9 @@ class Store:
                             row.get("info", ""), row.get("source_file", ""), sp, dp,
                             json.dumps(row.get("dns_names", []), ensure_ascii=False),
                             json.dumps(row.get("tls_names", []), ensure_ascii=False),
-                            row.get("category", "")))
+                            row.get("category", ""), run_tag,
+                            row.get("src_mac", ""), row.get("dst_mac", ""),
+                            row.get("wlan_bssid", "")))
             for address in (src, dst):
                 if not address:
                     continue
@@ -215,8 +255,8 @@ class Store:
         with self.connect() as db:
             db.executemany("""INSERT INTO packets
                 (ts,number,src,dst,protocol,length,info,source_file,src_port,dst_port,
-                 dns_names,tls_names,category)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", packets)
+                 dns_names,tls_names,category,run_tag,src_mac,dst_mac,wlan_bssid)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", packets)
             db.executemany("""INSERT INTO devices(address,mac,first_seen,last_seen,source)
                 VALUES(?,?,?,?, 'passive') ON CONFLICT(address) DO UPDATE SET
                 mac=CASE WHEN excluded.mac='' THEN devices.mac ELSE excluded.mac END,
@@ -481,6 +521,88 @@ class Store:
                 [(row["bssid"],row.get("ssid",""),row.get("channel"),row.get("frequency"),
                   row.get("signal"),row.get("security",""),int(bool(row.get("in_use"))),now,now)
                  for row in rows])
+
+    def record_networks(self, networks: list[dict], run_tag: str) -> int:
+        """Persist both the latest AP inventory and immutable per-run observations."""
+        import json
+        now = datetime.now(timezone.utc).isoformat()
+        saved = 0
+        with self.connect() as db:
+            for item in networks:
+                bssid = str(item.get("bssid") or "").lower()
+                if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", bssid):
+                    continue
+                ssid = str(item.get("ssid") or "")
+                channel = item.get("channel")
+                frequency = item.get("frequency")
+                signal = item.get("signal_dbm", item.get("signal"))
+                security = str(item.get("security") or "UNKNOWN")
+                vendor = str(item.get("vendor") or "")
+                clients = item.get("clients") or []
+                clients_json = json.dumps(clients, ensure_ascii=False, default=str)
+                captured_frames = int(item.get("captured_frames") or item.get("data_count") or 0)
+                db.execute(
+                    """INSERT INTO networks
+                       (bssid,ssid,channel,frequency,signal,security,in_use,first_seen,last_seen,source,vendor,run_tag)
+                       VALUES(?,?,?,?,?,?,0,?,?,?, ?,?)
+                       ON CONFLICT(bssid) DO UPDATE SET
+                       ssid=CASE WHEN excluded.ssid='' THEN networks.ssid ELSE excluded.ssid END,
+                       channel=COALESCE(excluded.channel,networks.channel),
+                       frequency=COALESCE(excluded.frequency,networks.frequency),
+                       signal=COALESCE(excluded.signal,networks.signal),
+                       security=CASE WHEN excluded.security='UNKNOWN' THEN networks.security ELSE excluded.security END,
+                       last_seen=excluded.last_seen,
+                       source='pcapng',
+                       vendor=CASE WHEN excluded.vendor='' THEN networks.vendor ELSE excluded.vendor END,
+                       run_tag=excluded.run_tag""",
+                    (bssid, ssid, channel, frequency, signal, security, now, now, "pcapng", vendor, run_tag),
+                )
+                db.execute(
+                    """INSERT OR REPLACE INTO network_observations
+                       (run_tag,bssid,ssid,channel,frequency,signal,security,vendor,clients,
+                        captured_frames,first_seen,source)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,'pcapng')""",
+                    (run_tag, bssid, ssid, channel, frequency, signal, security, vendor,
+                     clients_json, captured_frames, now),
+                )
+                saved += 1
+        return saved
+
+    def record_mac_observations(self, run_tag: str, observations: list[dict]) -> int:
+        """Store per-run MAC observations, including clients that never obtained an IP."""
+        now = datetime.now(timezone.utc).isoformat()
+        saved = 0
+        with self.connect() as db:
+            for item in observations:
+                mac = str(item.get("mac") or "").lower()
+                if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+                    continue
+                vendor = str(item.get("vendor") or "")
+                frames = max(0, int(item.get("frames") or 0))
+                role = str(item.get("role") or "observed")
+                db.execute(
+                    """INSERT INTO mac_observations(run_tag,mac,vendor,frames,role,source)
+                       VALUES(?,?,?,?,?,'pcapng')
+                       ON CONFLICT(run_tag,mac,role) DO UPDATE SET
+                       vendor=excluded.vendor,frames=excluded.frames,source='pcapng'""",
+                    (run_tag, mac, vendor, frames, role),
+                )
+                saved += 1
+        return saved
+
+    def network_observations_for_run(self, run_tag: str):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT * FROM network_observations WHERE run_tag=? ORDER BY signal DESC,bssid",
+                (run_tag,),
+            ).fetchall()
+
+    def mac_observations_for_run(self, run_tag: str):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT * FROM mac_observations WHERE run_tag=? ORDER BY frames DESC,mac",
+                (run_tag,),
+            ).fetchall()
 
     def networks(self, limit: int = 1000):
         with self.connect() as db:
