@@ -1,4 +1,4 @@
-# NETRA 0.8.0
+# NETRA 0.9.0
 
 NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-only network capture, DPI and authorized local-network assessment workflow for Kali Linux and Debian.
 
@@ -20,19 +20,20 @@ Before starting the capture, NETRA explicitly asks the operator to set:
 6. **Optional decryption keys** — an operator-provided TLS key-log file and, in monitor mode, an optional WPA/WPA2 Personal SSID/passphrase entered without echo.
 7. **Capture start** — an explicit yes/no answer.
 8. **Active network assessment** — an explicit yes/no answer for all detected local scopes.
-9. **Device focus** — after host discovery, choose whether to analyse a specific discovered IP. Pressing Enter at the IP prompt means all discovered devices. A supplied IP must belong to the discovered inventory.
-10. **Device traffic** — choose whether to dissect every captured packet where the selected IP is either source or destination.
+9. **Asset selection** — after discovery and the fast TCP inventory, NETRA prints a numbered device table with IP, hostname, MAC/vendor when available, and open services. Select every discovered host with `ALL`, multiple hosts with values such as `1,3,5`, a range such as `2-6`, or `NONE` to keep only the fast inventory. No arbitrary IP can be added; every selectable address came from the current approved discovery results.
+10. **Full port profile** — every selected host receives a full TCP 1–65535 inventory. Choose full UDP 1–65535 or UDP top-100 for the same selected host set. Selecting `ALL` applies the chosen profile to every discovered host.
 11. **Optional operations** — each long-running operation is offered separately and requires an explicit yes/no answer: Metasploit auxiliary version checks, Nmap safe NSE, Nikto, local host audit, full TCP sweep, UDP sweep and verbose packet dissection.
 12. **Missing tool installation** — an explicit yes/no answer before installing all missing recommended diagnostic packages.
 
 All yes/no questions require \`да\` or \`нет\`. Pressing Enter without an answer causes the question to be repeated. Numeric fields and menu selections are validated and must be entered explicitly.
 
-## Exactly two evidence files
+## Three session artifacts
 
 Every successful run directory contains exactly:
 
-- \`report.txt\` — complete human-readable report, command lines, stdout/stderr, exit codes, duration, tool inventory, local diagnostics, packet analysis and reconnaissance results.
-- \`traffic_capture.pcapng\` — original packet capture.
+- `report.txt` — complete human-readable report, command lines, stdout/stderr, exit codes, duration, tool inventory, local diagnostics, packet analysis and reconnaissance results.
+- `traffic_capture.pcapng` — original packet capture.
+- `network_map.html` — self-contained offline dashboard in a dark cyber-operations / hacker-console style. It includes the discovered asset map, searchable device inventory, MAC/vendor/hostname/OS details when available, open services, TCP/UDP scan coverage, protocol and traffic-class charts, top traffic flows, and deterministic findings. It uses no CDN, remote fonts, external images or web API.
 
 No individual tool logs, XML files, JSON inventories, debug sidecars or intermediate scan reports are left in the run directory. Nmap XML is parsed in memory and its command output is embedded in the report. Temporary working files are created only under the system temporary directory and removed after use.
 
@@ -42,9 +43,17 @@ The session directory is created under the results directory explicitly supplied
 
 Packet metadata is indexed from the entire PCAPNG in bounded batches and written to a local SQLite archive at `~/.local/share/netra/netra.sqlite3` (or under `$XDG_DATA_HOME/netra`). The archive stores packet metadata, IP inventory, passive ARP IP/MAC observations, TCP/UDP conversations, Nmap services, scan history, assessment runs and deterministic findings. Packet payloads and decryption secrets are not copied into SQLite. The archive is outside the per-run output folder, so the session folder still contains only the report and original PCAPNG.
 
-## Focused device analysis
+## Asset selection and full device analysis
 
-After host discovery NETRA asks whether to focus on one discovered device. A focused IP triggers full TCP ports 1–65535, OS fingerprinting when privileges allow, then an explicit choice between full UDP ports 1–65535 and UDP top-100. The all-host extended scan path offers full TCP and full UDP scans separately. Nmap XML is parsed into Russian summaries of open, closed, filtered and open|filtered states, including the number of ports represented by compressed `extraports` records. Commands, arguments, progress output, stderr, exit codes and durations are retained in `report.txt` and shown in the terminal. Pressing Enter at the IP prompt selects every discovered device. The follow-up traffic question applies a Wireshark display filter to both directions.
+After fast discovery and top-100 TCP inventory, NETRA displays a numbered asset table. Each row includes the discovered IP address and, when Nmap supplied them, hostname, MAC/vendor and open service list. Select `ALL` to audit every discovered host, a comma-separated set such as `1,3,5`, a range such as `2-6`, or `NONE` to skip extended port scans. Selection is constrained to the current discovered inventory and the approved local CIDRs.
+
+Every selected host receives a full TCP port inventory 1–65535 and OS fingerprinting when privileges allow. The operator then chooses full UDP 1–65535 or UDP top-100 for the selected set. Nmap XML is parsed into Russian summaries of open, closed, filtered and open|filtered states, including compressed `extraports` ranges. The report records the operator's selection, exact commands, progress, stderr, exit codes and durations. Per-device traffic analysis applies a Wireshark display filter to both traffic directions.
+
+If `NONE` is selected, the optional all-host full TCP and UDP sweeps remain available as separate explicit decisions.
+
+## Offline network visualisation
+
+At the end of each run NETRA writes `network_map.html`. Open it in a local browser; the page is fully self-contained and works without Internet access. It presents an interactive logical map of discovered assets, a searchable inventory, host details and service states, TCP/UDP scan coverage, protocol and traffic-class charts, top captured flows, and evidence-backed findings. The dark neon interface is a presentation layer over the captured results, not an AI analysis engine. Lines on the map group devices under the observed subnet and do not claim physical cabling, switch-port topology or a route between every host.
 
 ## Decryption
 
@@ -52,7 +61,7 @@ TLS decryption is attempted only when an operator supplies an existing NSS/Wires
 
 ## Live tool output
 
-NETRA mirrors live stdout/stderr from each launched utility into the terminal and `report.txt`. Each command line is printed before launch. Debug records include return code, byte counts, timeout/disk-guard state, start/end timestamps and elapsed time. Python exceptions include a full traceback. To avoid holding large `-V` outputs in memory, stream output is written incrementally. NETRA obtains a sudo timestamp from the foreground terminal and refreshes it during long sessions; the NETRA process and its files remain owned by the ordinary user. Do not run `sudo netra`.
+NETRA mirrors human-readable stdout/stderr from launched utilities into the terminal and `report.txt`. Large verbose packet dissections (`TShark -V`) are written incrementally to `report.txt` without mirroring tens of megabytes to the interactive terminal. Each command line is printed before launch. Debug records include return code, byte counts, timeout/disk-guard state, start/end timestamps and elapsed time. Key scan-selection answers are recorded in the report. Python exceptions include a full traceback. NETRA obtains a sudo timestamp from the foreground terminal and refreshes it during long sessions; the NETRA process and its files remain owned by the ordinary user. Do not run `sudo netra`.
 
 Machine-readable Nmap XML is kept in memory and in the report for parsing, but is not dumped raw onto the terminal. Nmap's human-readable diagnostics/progress from stderr remain visible.
 
