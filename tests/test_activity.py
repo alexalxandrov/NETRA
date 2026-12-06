@@ -37,7 +37,7 @@ def test_protected_wifi_data_is_not_claimed_to_be_decoded():
         "category": "wifi_encrypted",
     }
     explanation = explain_packet(row)
-    assert "защищённый" in explanation
+    assert "защищённый Wi-Fi-кадр" in explanation
     assert "без WPA/WEP-ключа" in explanation
     assert summarize_packet_activity(row).startswith("Wi-Fi:")
 
