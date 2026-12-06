@@ -46,7 +46,8 @@ class TsharkDecryptionProfile:
         key_table = config / "80211_keys"
         with key_table.open("w", encoding="utf-8", newline="") as stream:
             writer = csv.writer(stream, quoting=csv.QUOTE_ALL, lineterminator="\n")
-            writer.writerow(["wpa-pwd", f"{passphrase}:{ssid}"])
+            encoded = f"{quote(passphrase, safe='')}:{quote(ssid, safe='')}"
+            writer.writerow(["wpa-pwd", encoded])
         key_table.chmod(0o600)
         self.env = os.environ.copy()
         self.env["XDG_CONFIG_HOME"] = str(root)
