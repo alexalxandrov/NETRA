@@ -20,6 +20,9 @@ from pathlib import Path
 from typing import TextIO
 
 from .toolbox import TOOL_CATALOG
+from .capture_index import index_capture
+from .database import Store
+from .intelligence import findings_from_packet_summary, render_intelligence
 from .device_analysis import (
     choose_analysis_targets, traffic_analysis_commands,
     summarize_device_findings,
@@ -1177,6 +1180,95 @@ def write_summary(
     report.write("No exploits, payloads, credential attacks, brute force, deauth, injection or DoS were run.")
     report.write("Finished: " + dt.datetime.now().astimezone().isoformat())
 
+
+
+def prompt_tls_keylog(report: Report) -> Path | None:
+    """Accept only an operator-specified NSS/Wireshark TLS key log."""
+    report.section("OPTIONAL TLS DECRYPTION")
+    if not yes_no("Есть NSS/Wireshark TLS key log для расшифровки собственного трафика?"):
+        report.write("TLS decryption keys were not supplied; encrypted application payload remains encrypted.")
+        return None
+    while True:
+        try:
+            raw = input("Абсолютный путь к TLS key log (содержимое файла не читается в отчёт): ").strip()
+        except EOFError as exc:
+            raise RuntimeError("Не получен путь к TLS key log.") from exc
+        path = Path(raw).expanduser()
+        if not raw or not path.is_absolute():
+            print("Укажите абсолютный путь к существующему файлу.")
+            continue
+        try:
+            if path.is_file() and os.access(path, os.R_OK):
+                resolved = path.resolve(strict=True)
+                report.write("TLS key log supplied by operator; secret contents are never printed or copied.")
+                return resolved
+        except OSError:
+            pass
+        print("Файл не найден, не является обычным файлом или недоступен для чтения.")
+
+
+def merge_service_records(*record_sets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for records in record_sets:
+        for host in records:
+            current = merged.setdefault(host["address"], {"address": host["address"], "services": []})
+            services = {
+                (item.get("protocol", "tcp"), item.get("port")): item
+                for item in current["services"]
+            }
+            for service in host.get("services", []):
+                key = (service.get("protocol", "tcp"), service.get("port"))
+                services[key] = service
+            current["services"] = list(services.values())
+    return [merged[address] for address in sorted(merged, key=lambda x: (ipaddress.ip_address(x).version, int(ipaddress.ip_address(x))))]
+
+
+def persist_scan_results(
+    report: Report, store: Store | None, run_tag: str, target: str,
+    kind: str, records: list[dict[str, Any]], exit_code: int,
+) -> None:
+    if store is None:
+        return
+    started = dt.datetime.now().astimezone().isoformat()
+    normalized = []
+    for host in records:
+        normalized.append({
+            "address": host["address"],
+            "mac": host.get("mac", ""),
+            "hostname": host.get("hostname", ""),
+            "vendor": host.get("vendor", ""),
+            "os_guess": host.get("os_guess", ""),
+            "services": [
+                {**service, "extra": service.get("extra", service.get("extrainfo", ""))}
+                for service in host.get("services", [])
+            ],
+        })
+    try:
+        result = store.record_nmap_results(target, kind, normalized, exit_code, started)
+        report.write(
+            f"SQLite: сохранён результат {kind}: {result['hosts']} узлов, "
+            f"{result['services']} служб."
+        )
+    except Exception as exc:
+        report.write(f"SQLite scan persistence error: {type(exc).__name__}: {exc}")
+
+
+def persist_findings(report: Report, store: Store | None, run_tag: str, records: list[dict[str, Any]]) -> list[dict]:
+    findings: list[dict] = []
+    for host in records:
+        for finding in summarize_device_findings(host.get("services", [])):
+            item = {**finding, "subject": host["address"]}
+            findings.append(item)
+            report.write(
+                f"[{item['severity']}] {host['address']}: {item['title']} — "
+                f"{item['evidence']}; уверенность: {item['confidence']}"
+            )
+            if store is not None:
+                try:
+                    store.record_finding(run_tag, host["address"], item)
+                except Exception as exc:
+                    report.write(f"SQLite finding persistence error: {type(exc).__name__}: {exc}")
+    return findings
 
 def run_field_session(report: Report, output_dir: Path) -> int:
     """Run NETRA after every operator-configurable session value is entered."""
