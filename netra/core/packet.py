@@ -20,8 +20,7 @@ FIELDS = [
     "http.user_agent", "http.request.version", "http.server", "http.content_type",
     "tls.handshake.extensions_alpn_str", "tls.handshake.extensions.supported_version",
     "dhcp.option.hostname", "dhcp.option.vendor_class_id", "dhcp.type",
-    "dns.a", "dns.aaaa", "llmnr.name", "nbns.name",
-    "ssdp.method", "ssdp.st", "ssdp.nt", "ssdp.usn",
+    "dns.a", "dns.aaaa", "nbns.name",
     "ftp.request.command", "ssh.protocol", "smb2.cmd", "sip.Method",
 ]
 BASE_FIELD_COUNT = 15
@@ -160,11 +159,7 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
             "dhcp_vendor_classes": [x for x in extra.get("dhcp.option.vendor_class_id", "").split(",") if x],
             "dhcp_message_types": [x for x in extra.get("dhcp.type", "").split(",") if x],
             "dns_answers": [x for x in (extra.get("dns.a", "") + "," + extra.get("dns.aaaa", "")).split(",") if x],
-            "llmnr_names": [x for x in extra.get("llmnr.name", "").split(",") if x],
             "nbns_names": [x for x in extra.get("nbns.name", "").split(",") if x],
-            "ssdp_methods": [x for x in extra.get("ssdp.method", "").split(",") if x],
-            "ssdp_targets": [x for x in (extra.get("ssdp.st", "") + "," + extra.get("ssdp.nt", "")).split(",") if x],
-            "ssdp_usn": [x for x in extra.get("ssdp.usn", "").split(",") if x],
             "ftp_commands": [x for x in extra.get("ftp.request.command", "").split(",") if x],
             "ssh_versions": [x for x in extra.get("ssh.protocol", "").split(",") if x],
             "smb2_commands": [x for x in extra.get("smb2.cmd", "").split(",") if x],
