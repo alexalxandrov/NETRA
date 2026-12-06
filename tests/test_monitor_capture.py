@@ -41,13 +41,13 @@ def test_monitor_capture_passes_exact_duration_and_stores_ap_inventory(tmp_path,
     monkeypatch.setattr(fieldrun, "_privileged", lambda command: command)
     monkeypatch.setattr(
         fieldrun, "_monitor_interfaces",
-        lambda: {"wlan0mon"},
+        iter([set(), {"wlan0mon"}, {"wlan0mon"}]).__next__,
     )
     monkeypatch.setattr(
         fieldrun, "_probe_text",
         lambda command: (
             "active" if command[:2] == ["systemctl", "is-active"]
-            else "enabled" if command[-2:] == ["radio", "wifi"]
+            else "enabled" if command[-2:] == ["WIFI", "radio"]
             else "--"
         ),
     )
