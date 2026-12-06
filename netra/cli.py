@@ -30,11 +30,11 @@ def create_run_dir(base: Path) -> Path:
 def banner() -> None:
     print(
         "\033[96m\033[1m"
-        "\\033[92m"
+        "\033[92m"
         "╔══════════════════════════════════════════════════════════════════════╗\\n"
-        "║  N E T R A  //  NETWORK INTELLIGENCE GRID                           ║\\n"
-        "║  [ CAPTURE ] [ DPI ] [ ASSET MAP ] [ FULL PORT AUDIT ]               ║\\n"
-        f"║  CYBER OPERATIONS CONSOLE  ·  v{VERSION:<8}                              ║\\n"
+        "║  N E T R A  //  NETWORK INTELLIGENCE GRID                           ║\n"
+        "║  [ CAPTURE ] [ DPI ] [ ASSET MAP ] [ FULL PORT AUDIT ]               ║\n"
+        f"║  CYBER OPERATIONS CONSOLE  ·  v{VERSION:<8}                              ║\n"
         "╚══════════════════════════════════════════════════════════════════════╝"
         "\033[0m"
     )
@@ -125,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Report: {run_dir / 'report.txt'}")
     dashboard_path = run_dir / "network_map.html"
     if dashboard_path.exists():
-        print(f"\\033[96mDashboard: {dashboard_path}\\033[0m")
+        print(f"\033[96mDashboard: {dashboard_path}\033[0m")
     if capture_path.exists():
         print(f"PCAPNG: {capture_path} ({capture_path.stat().st_size:,} bytes)")
     else:
