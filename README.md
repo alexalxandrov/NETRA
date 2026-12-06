@@ -218,7 +218,7 @@ TShark's generic `data` classification is reported separately as `unclassified_p
 
 NETRA correlates the PCAPNG capture, Wi-Fi AP inventory, per-run MAC observations, local OUI vendor results and active Nmap inventory under one unique run_tag. The same ID is stored with packet rows, AP/MAC observations, scan-run records, assessments and findings, so one session can be distinguished from older captures and scans.
 
-The streaming DPI indexer dynamically intersects its requested fields with the fields advertised by the installed TShark build. Unsupported optional fields are skipped rather than invalidating the full index. IEEE 802.11 frames use wlan.sa, wlan.da, wlan.ta, wlan.ra and wlan.bssid when Ethernet/IP addresses are absent. Management, control, data and EAPOL traffic are classified separately. Every indexed frame retains decoded metadata in SQLite; raw payload remains in PCAPNG.
+The streaming DPI indexer intersects its core fields and up to 1,500 additional metadata fields with the field registry advertised by the installed TShark build. It covers broad protocol families including IP/TCP/UDP, DNS, TLS, HTTP, Wi-Fi, DHCP, LLDP/CDP, SNMP, SMB, SIP, MQTT, NTP, STUN, industrial protocols and more when the local dissector supports them. Credential-bearing fields and raw payload blobs are excluded from the metadata index. Unsupported optional fields are skipped rather than invalidating the full index. IEEE 802.11 frames use wlan.sa, wlan.da, wlan.ta, wlan.ra and wlan.bssid when Ethernet/IP addresses are absent. Management, control, data and EAPOL traffic are classified separately. Every indexed frame retains decoded metadata in SQLite; raw payload remains in PCAPNG.
 
 Hardware identification uses installed local vendor sources where available: Wireshark manuf, Nmap MAC-prefix databases and IEEE OUI/IAB files from ieee-data. OUI identifies an address-allocation vendor, not an exact hardware model. Device-role/model hypotheses need additional evidence such as DHCP vendor class, LLDP/CDP, SNMP, UPnP/SSDP, service fingerprints and hostnames. Evidence and confidence are reported separately.
 
@@ -240,7 +240,7 @@ The report is intentionally compact. Full packet metadata remains indexed in the
 
 ### Metasploit policy
 
-Metasploit includes allowlisted auxiliary/scanner modules for HTTP/HTTPS, SSH, SMB, FTP, SMTP, Telnet, MySQL, PostgreSQL and RDP identification. SMB MS17-010 indicator checking is offered separately and requires separate operator confirmation. NETRA rejects non-scanner module names in its resource-script builder. It does not run exploit modules, payloads, persistence, brute force, credential guessing, deauthentication or denial-of-service actions.
+Metasploit includes allowlisted auxiliary/scanner modules for HTTP/HTTPS, SSH, SMB, FTP, SMTP, Telnet, MySQL, PostgreSQL, RDP, Microsoft SQL Server, SNMP, VNC, Redis, LDAP and NFS. HTTP checks include version, headers, OPTIONS, title and robots.txt; SMB share enumeration is read-only and separately consented. SMB MS17-010 indicator checking is offered separately and requires separate operator confirmation. NETRA rejects non-scanner module names in its resource-script builder. It does not run exploit modules, payloads, persistence, brute force, credential guessing, deauthentication or denial-of-service actions.
 
 ### Progress and diagnostics
 
