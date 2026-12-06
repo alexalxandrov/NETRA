@@ -21,7 +21,7 @@ from typing import TextIO
 
 from .toolbox import TOOL_CATALOG
 from .device_analysis import (
-    choose_analysis_targets, target_scan_command, traffic_analysis_commands,
+    choose_analysis_targets, traffic_analysis_commands,
     summarize_device_findings,
 )
 
