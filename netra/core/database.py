@@ -340,8 +340,6 @@ class Store:
                     "recommendation": "Установить владельца устройства и проверить, ожидается ли его появление в сети.",
                 })
             for service in host.get("services", []):
-                if service.get("state") != "open":
-                    continue
                 key = (address, service.get("protocol", "tcp"), int(service.get("port", 0)))
                 previous = known_services.get(key)
                 current = {
@@ -350,6 +348,20 @@ class Store:
                     "product": service.get("product", "") or "",
                     "version": service.get("version", "") or "",
                 }
+                if current["state"] != "open":
+                    if previous is not None and previous["state"] == "open":
+                        findings.append({
+                            "category": "inventory",
+                            "severity": "info",
+                            "title": "Служба больше не определяется как открытая",
+                            "confidence": "Средняя: результат зависит от охвата, фильтрации и доступности узла во время сканирования",
+                            "evidence": (
+                                f"{address}:{key[2]}/{key[1]}; раньше=open; "
+                                f"сейчас={current['state'] or 'неизвестно'}"
+                            ),
+                            "recommendation": "Проверить изменение сетевых правил, состояние службы и доступность устройства.",
+                        })
+                    continue
                 if previous is None:
                     findings.append({
                         "category": "inventory",
