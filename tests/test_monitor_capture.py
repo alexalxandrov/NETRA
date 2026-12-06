@@ -115,7 +115,7 @@ def test_protected_ap_is_never_associated_by_open_ap_helper(monkeypatch):
     assert report.calls == []
 
 
-def test_disconnected_wifi_adapter_without_ipv4_is_still_selectable(monkeypatch):
+def test_disconnected_wifi_adapter_without_ipv4_is_still_selectable(monkeypatch, capsys):
     class InterfaceReport:
         def __init__(self):
             self.output = []
@@ -150,4 +150,17 @@ def test_disconnected_wifi_adapter_without_ipv4_is_still_selectable(monkeypatch)
 
     assert interface == "wlan1"
     assert wireless is True
-    assert any("wlan1 | DOWN | Wi-Fi | IPv4 не назначен" in line for line in report.output)
+    assert "wlan1 | DOWN | Wi-Fi | IPv4 не назначен" in capsys.readouterr().out
+
+
+def test_ap_names_cannot_inject_terminal_escape_sequences(capsys):
+    from netra.core.wifi import parse_airodump_csv, select_captured_network
+
+    raw = """BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key
+AA:BB:CC:DD:EE:03,2026-12-06 10:00:00,2026-12-06 10:01:00,1,54,OPN,,, -40,10,0,0.0.0.0,8,Bad\\x1b[31mSSID,
+"""
+    networks = parse_airodump_csv(raw)
+    select_captured_network(networks, ask_input=lambda _prompt: "1")
+    output = capsys.readouterr().out
+    assert "\x1b[31m" not in output
+    assert "Bad" in output
