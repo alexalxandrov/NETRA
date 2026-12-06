@@ -463,6 +463,26 @@ def select_interface(report: Report) -> tuple[str, bool]:
     if not candidates:
         raise RuntimeError("Нет доступных TShark сетевых интерфейсов для захвата.")
 
+    # Prefer the interface carrying the system default route.
+    route_rc, route_output = _probe(["ip", "-j", "route", "show", "default"])
+    if route_rc == 0:
+        try:
+            route_devices = list(dict.fromkeys(
+                str(route.get("dev", "")) for route in json.loads(route_output)
+                if route.get("dev")
+            ))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            route_devices = []
+        preferred = [item for item in candidates if item[0] in route_devices]
+        if len(preferred) == 1:
+            name, state, ips, is_wireless = preferred[0]
+            report.write(
+                f"AUTO-SELECTED DEFAULT-ROUTE INTERFACE: {name}; state={state}; "
+                f"wireless={is_wireless}; ipv4={','.join(ips)}"
+            )
+            print(f"Автоматически выбран интерфейс основного маршрута: {name}")
+            return name, is_wireless
+
     print("\nДоступные интерфейсы:")
     for index, (name, state, ips, is_wireless) in enumerate(candidates, start=1):
         kind = "Wi-Fi" if is_wireless else "проводной/виртуальный"
@@ -498,42 +518,19 @@ def select_capture_mode(interface: str, is_wireless: bool) -> bool:
 
 
 def select_scopes(report: Report, detected_scopes: list[str]) -> list[str]:
-    """Require explicit selection of the local IPv4 subnet(s) to scan."""
-    report.section("SCAN SCOPE SELECTION")
+    """Automatically include every detected bounded local subnet."""
+    report.section("AUTOMATIC SCAN SCOPE SELECTION")
     if not detected_scopes:
-        print("На выбранном интерфейсе не обнаружено допустимых локальных подсетей.")
+        print("На интерфейсе не обнаружено допустимых локальных подсетей.")
         report.write("No private/link-local scan scopes were detected.")
         return []
-    print("\nОбнаруженные локальные подсети:")
-    for index, scope in enumerate(detected_scopes, start=1):
-        print(f"  {index}. {scope}")
-    print("  0. Не выполнять активное сканирование")
-    while True:
-        try:
-            raw = input("Введите номера подсетей через запятую (или 0): ").strip()
-        except EOFError as exc:
-            raise RuntimeError("Не получен выбор области сканирования.") from exc
-        if not raw:
-            print("Пустой ответ не принимается. Введите номера или 0.")
-            continue
-        if raw == "0":
-            report.write("Operator explicitly selected no active scan scopes.")
-            return []
-        try:
-            numbers = [int(value.strip()) for value in raw.split(",")]
-        except ValueError:
-            print("Используйте номера из списка, разделённые запятыми.")
-            continue
-        if (
-            not numbers
-            or len(set(numbers)) != len(numbers)
-            or any(number < 1 or number > len(detected_scopes) for number in numbers)
-        ):
-            print("Есть повторяющийся или недопустимый номер.")
-            continue
-        chosen = [detected_scopes[number - 1] for number in numbers]
-        report.write("OPERATOR SELECTED SCAN SCOPE(S): " + ", ".join(chosen))
-        return chosen
+    scopes = list(dict.fromkeys(detected_scopes))
+    print("\\nАвтоматически выбраны все обнаруженные локальные подсети:")
+    for scope in scopes:
+        print(f"  • {scope}")
+        report.write(f"AUTO-SELECTED LOCAL SCAN SCOPE: {scope}")
+    report.write("All detected bounded local scopes will be included in active discovery.")
+    return scopes
 
 
 def validate_scope(raw: str) -> str:
