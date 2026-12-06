@@ -165,8 +165,6 @@ def test_parser_extracts_application_activity_and_classifies_protected_wifi():
         "tls.handshake.extensions_alpn_str": "h2",
         "dhcp.option.hostname": "lab-client",
         "dhcp.type": "DISCOVER",
-        "ssdp.method": "M-SEARCH",
-        "ssdp.st": "ssdp:all",
         "smb2.cmd": "8",
         "sip.Method": "INVITE",
     })
@@ -180,7 +178,6 @@ def test_parser_extracts_application_activity_and_classifies_protected_wifi():
     assert row["tls_alpn"] == ["h2"]
     assert row["dhcp_hostnames"] == ["lab-client"]
     assert row["dhcp_message_types"] == ["DISCOVER"]
-    assert row["ssdp_methods"] == ["M-SEARCH"]
     assert row["smb2_commands"] == ["8"]
     assert row["sip_methods"] == ["INVITE"]
 
@@ -194,3 +191,31 @@ def test_parser_extracts_application_activity_and_classifies_protected_wifi():
         "protocol_stack": "radiotap:wlan:wlan_data:data",
         "wlan_protected": "0",
     }) == "wifi_data"
+
+
+def test_ssdp_activity_uses_standard_http_dissector_metadata():
+    from netra.core.explain import summarize_packet_activity
+
+    activity = summarize_packet_activity({
+        "src": "192.0.2.30",
+        "protocol": "ssdp",
+        "protocol_stack": "eth:ip:udp:ssdp",
+        "info": "M-SEARCH * HTTP/1.1",
+        "http_methods": ["M-SEARCH"],
+        "http_uris": ["*"],
+    })
+    assert "UPnP/SSDP" in activity
+    assert "M-SEARCH" in activity
+
+
+def test_llmnr_activity_uses_dns_query_metadata():
+    from netra.core.explain import summarize_packet_activity
+
+    activity = summarize_packet_activity({
+        "src": "192.0.2.30",
+        "protocol": "llmnr",
+        "protocol_stack": "eth:ip:udp:llmnr",
+        "dns_names": ["printer.local"],
+    })
+    assert "LLMNR" in activity
+    assert "printer.local" in activity
