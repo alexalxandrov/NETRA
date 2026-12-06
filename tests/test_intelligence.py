@@ -27,4 +27,13 @@ def test_unclassified_payload_is_reported_with_flow_evidence_not_as_threat():
     finding = next(item for item in findings if item["category"] == "traffic")
     assert finding["severity"] == "info"
     assert "не установлены" in finding["confidence"]
-    assert "не считать generic data доказательством шифрования" in finding["recommendation"]
+    assert "не считать generic data доказательством шифрования" in finding["recommendation"].lower()
+
+
+def test_generic_data_on_https_port_is_not_assumed_to_be_tls():
+    from netra.core.packet import classify_packet
+    assert classify_packet({
+        "protocol": "data",
+        "protocol_stack": "eth:ip:tcp:data",
+        "dst_port": 443,
+    }) == "unclassified_payload"
