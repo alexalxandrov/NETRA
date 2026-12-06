@@ -1981,24 +1981,29 @@ def run_field_session(report: Report, output_dir: Path) -> int:
     analyze_capture(report, pcap, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
 
     packet_summary: dict[str, Any] = {}
-    if store is not None:
-        try:
-            index_rc, packet_summary = index_capture(pcap, store, report, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
-            report.write(f"Полная индексация PCAPNG завершена, код TShark: {index_rc}.")
-            if index_rc == 0:
-                traffic_findings = findings_from_packet_summary(packet_summary)
-                render_intelligence(report, packet_summary, traffic_findings)
+    try:
+        index_rc, packet_summary = index_capture(
+            pcap, store, report, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials
+        )
+        report.write(f"Полная индексация PCAPNG завершена, код TShark: {index_rc}.")
+        if index_rc == 0:
+            traffic_findings = findings_from_packet_summary(packet_summary)
+            render_intelligence(report, packet_summary, traffic_findings)
+            if store is not None:
                 for finding in traffic_findings:
                     try:
                         store.record_finding(run_tag, "network", finding)
                     except Exception as exc:
                         report.write(f"SQLite finding persistence error: {type(exc).__name__}: {exc}")
-            else:
-                report.write("ПРЕДУПРЕЖДЕНИЕ: TShark не подтвердил полную индексацию захвата.")
-        except Exception as exc:
-            report.write(f"PCAPNG indexing failed: {type(exc).__name__}: {exc}")
-    else:
-        report.write("SQLite недоступна: потоковая индексация и долговременное хранение метаданных пропущены.")
+        else:
+            report.write("ПРЕДУПРЕЖДЕНИЕ: TShark не подтвердил полную индексацию захвата.")
+    except Exception as exc:
+        report.write(f"PCAPNG indexing failed: {type(exc).__name__}: {exc}")
+    if store is None:
+        report.write(
+            "SQLite недоступна: метаданные не сохраняются долговременно, "
+            "но потоковый DPI и русское пояснение кадров продолжаются."
+        )
 
     report.section("ACTIVE LOCAL NETWORK ASSESSMENT")
     report.write("Local scope(s): " + (", ".join(scopes) if scopes else "none"))
