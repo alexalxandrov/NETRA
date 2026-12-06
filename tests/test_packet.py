@@ -142,3 +142,80 @@ def test_parser_extracts_extended_transport_http_tls_and_wifi_fields():
     assert row["wlan_bssid"] == "02:11:22:33:44:55"
     assert row["wifi_signal"] == "-51"
     assert row["wifi_frequency"] == "5180"
+
+
+def test_parser_extracts_application_activity_and_classifies_protected_wifi():
+    from netra.core.packet import EXTRA_FIELDS, classify_packet, parse_tshark_line
+
+    values = [
+        "99", "1767225600.0", "00:11:22:33:44:55", "aa:bb:cc:dd:ee:ff",
+        "192.0.2.10", "198.51.100.20", "", "", "eth:ip:tcp:http",
+        "512", "POST /api/login", "53000", "80", "", "",
+        "", "", "", "", "", "",
+    ]
+    extra = {name: "" for name in EXTRA_FIELDS}
+    extra.update({
+        "http.host": "example.test",
+        "http.request.method": "POST",
+        "http.request.uri": "/api/login?token=never-log-this",
+        "http.user_agent": "ExampleClient/1.0",
+        "http.request.version": "HTTP/1.1",
+        "http.content_type": "application/json",
+        "http.response.code": "200",
+        "tls.handshake.extensions_alpn_str": "h2",
+        "dhcp.option.hostname": "lab-client",
+        "dhcp.type": "DISCOVER",
+        "smb2.cmd": "8",
+        "sip.Method": "INVITE",
+    })
+    row = parse_tshark_line(
+        "\t".join(values + [extra[name] for name in EXTRA_FIELDS])
+    )
+    assert row["http_methods"] == ["POST"]
+    assert row["http_uris"] == ["/api/login?token=never-log-this"]
+    assert row["http_user_agents"] == ["ExampleClient/1.0"]
+    assert row["http_content_types"] == ["application/json"]
+    assert row["tls_alpn"] == ["h2"]
+    assert row["dhcp_hostnames"] == ["lab-client"]
+    assert row["dhcp_message_types"] == ["DISCOVER"]
+    assert row["smb2_commands"] == ["8"]
+    assert row["sip_methods"] == ["INVITE"]
+
+    assert classify_packet({
+        "protocol": "data",
+        "protocol_stack": "radiotap:wlan:wlan_data:data",
+        "wlan_protected": "1",
+    }) == "wifi_encrypted"
+    assert classify_packet({
+        "protocol": "data",
+        "protocol_stack": "radiotap:wlan:wlan_data:data",
+        "wlan_protected": "0",
+    }) == "wifi_data"
+
+
+def test_ssdp_activity_uses_standard_http_dissector_metadata():
+    from netra.core.explain import summarize_packet_activity
+
+    activity = summarize_packet_activity({
+        "src": "192.0.2.30",
+        "protocol": "ssdp",
+        "protocol_stack": "eth:ip:udp:ssdp",
+        "info": "M-SEARCH * HTTP/1.1",
+        "http_methods": ["M-SEARCH"],
+        "http_uris": ["*"],
+    })
+    assert "UPnP/SSDP" in activity
+    assert "M-SEARCH" in activity
+
+
+def test_llmnr_activity_uses_dns_query_metadata():
+    from netra.core.explain import summarize_packet_activity
+
+    activity = summarize_packet_activity({
+        "src": "192.0.2.30",
+        "protocol": "llmnr",
+        "protocol_stack": "eth:ip:udp:llmnr",
+        "dns_names": ["printer.local"],
+    })
+    assert "LLMNR" in activity
+    assert "printer.local" in activity

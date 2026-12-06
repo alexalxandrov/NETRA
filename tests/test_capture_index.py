@@ -41,7 +41,10 @@ def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypat
     assert packet["dns_names"] == '["example.org"]'
     assert packet["tls_names"] == '["www.example.org"]'
     assert "КАДР 1" in (tmp_path / "report.txt").read_text(encoding="utf-8")
-    assert "example.org" in (tmp_path / "report.txt").read_text(encoding="utf-8")
+    saved_report = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    assert "example.org" in saved_report
+    assert "APPLICATION ACTIVITY" in saved_report
+    assert "DNS:" in saved_report
 
 
 def test_russian_packet_explanations_continue_without_sqlite(tmp_path, monkeypatch):
@@ -76,3 +79,46 @@ def test_russian_packet_explanations_continue_without_sqlite(tmp_path, monkeypat
     saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
     assert "КАДР 2" in saved
     assert "192.0.2.1" in saved
+
+
+def test_index_capture_filters_selected_wifi_bssid(tmp_path, monkeypatch):
+    captured = {}
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"")
+        def wait(self):
+            return 0
+        def poll(self):
+            return 0
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        return FakeProcess()
+
+    monkeypatch.setattr("netra.core.capture_index.subprocess.Popen", fake_popen)
+    pcap = tmp_path / "wifi.pcapng"
+    pcap.write_bytes(b"test")
+    report = Report(tmp_path / "report.txt")
+    rc, summary = index_capture(
+        pcap, None, report, wifi_bssid="AA:BB:CC:DD:EE:01"
+    )
+    report.close()
+    command = captured["command"]
+    assert rc == 0
+    assert command[command.index("-Y") + 1] == "wlan.bssid == aa:bb:cc:dd:ee:01"
+    assert summary["packets"] == 0
+
+
+def test_index_capture_rejects_invalid_wifi_bssid(tmp_path):
+    pcap = tmp_path / "wifi.pcapng"
+    pcap.write_bytes(b"test")
+    report = Report(tmp_path / "report.txt")
+    try:
+        try:
+            index_capture(pcap, None, report, wifi_bssid="not-a-bssid")
+        except ValueError as exc:
+            assert "BSSID" in str(exc)
+        else:
+            raise AssertionError("invalid BSSID must be rejected")
+    finally:
+        report.close()

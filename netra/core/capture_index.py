@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import re
+from collections import Counter
 import signal
 import subprocess
 import tempfile
@@ -12,7 +14,7 @@ from .database import Store
 from .decryption import redact_tshark_command, tshark_decryption_options
 from .intelligence import PacketAccumulator
 from .packet import FIELDS, classify_packet, parse_tshark_line
-from .explain import explain_packet
+from .explain import explain_packet, summarize_packet_activity
 
 
 def index_capture(
@@ -23,6 +25,7 @@ def index_capture(
     tls_keylog: Path | None = None,
     wifi_credentials: tuple[str, str] | None = None,
     batch_size: int = 1000,
+    wifi_bssid: str | None = None,
 ) -> tuple[int, dict]:
     """Read every frame once, persist packet metadata in bounded batches.
 
@@ -39,6 +42,10 @@ def index_capture(
         "-T", "fields", "-E", "separator=/t", "-E", "quote=d",
         "-E", "occurrence=a",
     ])
+    if wifi_bssid is not None:
+        if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", wifi_bssid):
+            raise ValueError("Invalid Wi-Fi BSSID filter")
+        command.extend(["-Y", f"wlan.bssid == {wifi_bssid.lower()}"])
     for field in FIELDS:
         command.extend(["-e", field])
 
@@ -57,6 +64,7 @@ def index_capture(
     stored = 0
     batch: list[dict] = []
     detail_batch: list[str] = []
+    activity_counts: Counter[str] = Counter()
 
     with tempfile.TemporaryFile(mode="w+b") as stderr_file:
         try:
@@ -85,6 +93,9 @@ def index_capture(
                 if row is None:
                     continue
                 row["category"] = classify_packet(row)
+                activity = summarize_packet_activity(row)
+                if activity:
+                    activity_counts[activity] += 1
                 accumulator.add(row)
                 batch.append(row)
                 if getattr(report, "packet_detail", False):
@@ -156,6 +167,28 @@ def index_capture(
         report.write_raw("\n".join(detail_batch) + "\n")
         detail_batch.clear()
     summary = accumulator.summary()
+    summary["application_activities"] = activity_counts.most_common(12)
+    report.section("APPLICATION ACTIVITY / ЧТО ДЕЛАЛИ УСТРОЙСТВА")
+    if wifi_bssid:
+        report.write(f"Фильтр Wi-Fi BSSID: {wifi_bssid.lower()}")
+    if activity_counts:
+        report.write(
+            f"Извлечено описаний действий: {sum(activity_counts.values()):,}; "
+            f"уникальных типов/событий: {len(activity_counts):,}."
+        )
+        for activity, count in activity_counts.most_common(300):
+            report.write(f"[{count:,} раз] {activity}")
+        if len(activity_counts) > 300:
+            report.write(
+                f"Ограничение отчёта: показаны первые 300 из {len(activity_counts)} "
+                "уникальных описаний; остальная статистика осталась в сводке."
+            )
+    else:
+        report.write(
+            "В захвате нет распознанных прикладных действий (например HTTP/DNS/SSDP/SMB). "
+            "Возможны шифрование WPA/TLS/QUIC, отсутствие нужного handshake, "
+            "недостаточный захват или неизвестный dissector."
+        )
     report.write(f"TShark indexing exit code: {rc}")
     if interrupted:
         report.write("Индексация прервана оператором; в SQLite сохранена обработанная часть захвата.")

@@ -91,6 +91,22 @@ FIELD_RU = {
     "radiotap.dbm_antsignal": "уровень принятого радиосигнала",
     "radiotap.channel.freq": "частота радиоканала",
     "eapol.type": "тип сообщения EAPOL",
+    "http.user_agent": "идентификатор HTTP-клиента User-Agent",
+    "http.request.version": "версия HTTP-запроса",
+    "http.server": "идентификатор HTTP-сервера",
+    "http.content_type": "тип содержимого HTTP-ответа",
+    "tls.handshake.extensions_alpn_str": "согласуемый прикладной протокол TLS ALPN",
+    "tls.handshake.extensions.supported_version": "версии TLS, поддерживаемые клиентом",
+    "dhcp.option.hostname": "имя DHCP-клиента",
+    "dhcp.option.vendor_class_id": "класс производителя DHCP-клиента",
+    "dhcp.type": "тип DHCP-сообщения",
+    "dns.a": "IPv4-адрес в DNS-ответе",
+    "dns.aaaa": "IPv6-адрес в DNS-ответе",
+    "nbns.name": "имя NetBIOS в локальной сети",
+    "ftp.request.command": "команда FTP без её аргументов",
+    "ssh.protocol": "версия протокола SSH в баннере",
+    "smb2.cmd": "тип команды SMB2",
+    "sip.Method": "метод сигнализации SIP",
 }
 
 CLASS_RU = {
@@ -98,6 +114,8 @@ CLASS_RU = {
     "warning": "транспортное предупреждение; само по себе не означает атаку",
     "plaintext": "протокол обычно передаёт данные без шифрования",
     "unclassified_payload": "данные не распознаны; это не доказывает ни шифрование, ни вредоносность",
+    "wifi_encrypted": "802.11 DATA с установленным битом Protected; содержимое закрыто канальным шифрованием без ключа",
+    "wifi_data": "802.11 DATA без установленного бита Protected; доступная часть полезной нагрузки передана dissector",
     "arp": "обнаружение/разрешение канальных адресов",
     "dns": "служба доменных имён",
     "dhcp": "выдача сетевой конфигурации",
@@ -120,6 +138,75 @@ def _endpoint(address: str, port: int | None, mac: str = "") -> str:
         value += f" [MAC {mac}]"
     return value
 
+
+
+def _safe_text(value: object, limit: int = 300) -> str:
+    return " ".join(str(value or "").replace("\r", " ").replace("\n", " ").split())[:limit]
+
+
+def summarize_packet_activity(row: dict) -> str | None:
+    """Describe observable application actions without exposing credentials or payload bodies."""
+    source = _safe_text(row.get("src") or row.get("wlan_sa") or row.get("src_mac"), 80)
+    destination = _safe_text(row.get("dst") or row.get("wlan_da") or row.get("dst_mac"), 80)
+    stack = str(row.get("protocol_stack") or "").lower().split(":")
+    if row.get("protocol") == "ssdp" or "ssdp" in stack:
+        method = _safe_text(", ".join(row.get("http_methods") or []), 60)
+        target = _safe_text(", ".join(row.get("http_uris") or []), 100)
+        info = _safe_text(row.get("info") or "", 120)
+        observed = method or (info.split(" ", 1)[0] if info else "SSDP")
+        return f"UPnP/SSDP: {source} {observed} {target}".strip()
+    if "llmnr" in stack and row.get("dns_names"):
+        return f"LLMNR: {source} запросил локальное имя {_safe_text(', '.join(row['dns_names']), 180)}"
+    if row.get("http_methods"):
+        method = _safe_text(row["http_methods"][0], 20)
+        host = _safe_text((row.get("http_hosts") or ["?"])[0], 120)
+        uri = _safe_text((row.get("http_uris") or ["/"])[0].split("?", 1)[0], 160)
+        return f"HTTP: {source} -> {host} — {method} {uri}"
+    if row.get("dns_names"):
+        name = _safe_text(", ".join(row["dns_names"]), 180)
+        answers = _safe_text(", ".join(row.get("dns_answers") or []), 180)
+        if row.get("dns_response"):
+            suffix = f" -> {answers}" if answers else ""
+            return f"DNS: сервер {source} отправил ответ для {name}{suffix}"
+        suffix = f"; ответ в кадре: {answers}" if answers else ""
+        return f"DNS: клиент {source} запросил {name}{suffix}"
+    if row.get("nbns_names"):
+        return f"NetBIOS: {source} запросил локальное имя {_safe_text(', '.join(row['nbns_names']), 180)}"
+    if row.get("dhcp_hostnames") or row.get("dhcp_message_types"):
+        name = _safe_text(", ".join(row.get("dhcp_hostnames") or []), 100)
+        kind = _safe_text(", ".join(row.get("dhcp_message_types") or []), 60)
+        return f"DHCP: клиент {source} объявил имя {name or '?'}; тип сообщения {kind or '?'}"
+    if row.get("ftp_commands"):
+        return f"FTP: {source} -> {destination}; команда {_safe_text(', '.join(row['ftp_commands']), 80)}"
+    if row.get("smb2_commands"):
+        names = {
+            0: "NEGOTIATE", 1: "SESSION_SETUP", 2: "LOGOFF", 3: "TREE_CONNECT",
+            4: "TREE_DISCONNECT", 5: "CREATE", 6: "CLOSE", 7: "FLUSH",
+            8: "READ", 9: "WRITE", 10: "LOCK", 11: "IOCTL", 12: "CANCEL",
+            13: "ECHO", 14: "QUERY_DIRECTORY", 15: "CHANGE_NOTIFY",
+            16: "QUERY_INFO", 17: "SET_INFO", 18: "OPLOCK_BREAK",
+        }
+        commands = []
+        for value in row["smb2_commands"]:
+            try:
+                code = int(str(value), 0)
+            except ValueError:
+                commands.append(str(value))
+            else:
+                commands.append(names.get(code, f"SMB2 command {code}"))
+        return f"SMB2: {source} -> {destination}; операция {', '.join(commands)}"
+    if row.get("sip_methods"):
+        return f"SIP: {source} -> {destination}; метод {_safe_text(', '.join(row['sip_methods']), 60)}"
+    if row.get("tls_names"):
+        name = _safe_text(", ".join(row["tls_names"]), 160)
+        alpn = _safe_text(", ".join(row.get("tls_alpn") or []), 80)
+        return f"TLS: {source} установил/начал защищённое соединение с {name}; ALPN={alpn or 'не определён'}"
+    if row.get("ssh_versions"):
+        return f"SSH: {source} объявил версию протокола {_safe_text(', '.join(row['ssh_versions']), 100)}"
+    if row.get("category") == "wifi_encrypted":
+        bssid = _safe_text(row.get("wlan_bssid"), 40)
+        return f"Wi-Fi: {source} передал защищённый DATA-кадр через BSSID {bssid or '?'}; приложение не видно без ключа"
+    return None
 
 def explain_packet(row: dict) -> str:
     """Render one captured frame as a deterministic Russian evidence statement."""
@@ -166,7 +253,25 @@ def explain_packet(row: dict) -> str:
     if row.get("http_status"):
         pieces.append("HTTP-коды ответа: " + ", ".join(map(str, row["http_status"])))
     if row.get("http_uris"):
-        pieces.append("HTTP URI: " + ", ".join(map(str, row["http_uris"])))
+        safe_uris = [str(value).split("?", 1)[0] for value in row["http_uris"]]
+        pieces.append("HTTP URI без query-параметров: " + ", ".join(safe_uris))
+    if row.get("http_user_agents"):
+        pieces.append("HTTP User-Agent: " + ", ".join(map(str, row["http_user_agents"])))
+    if row.get("http_servers"):
+        pieces.append("HTTP Server: " + ", ".join(map(str, row["http_servers"])))
+    if row.get("http_content_types"):
+        pieces.append("HTTP Content-Type: " + ", ".join(map(str, row["http_content_types"])))
+    if row.get("tls_alpn"):
+        pieces.append("TLS ALPN: " + ", ".join(map(str, row["tls_alpn"])))
+    if row.get("dhcp_hostnames"):
+        pieces.append("DHCP hostname: " + ", ".join(map(str, row["dhcp_hostnames"])))
+    activity = summarize_packet_activity(row)
+    if activity:
+        pieces.append("ДЕЙСТВИЕ: " + activity)
+    if row.get("category") == "wifi_encrypted":
+        pieces.append("DATA: бит Protected установлен; без WPA/WEP-ключа приложение, URL и содержимое пакета не читаются.")
+    elif row.get("protocol") == "data" and row.get("category") == "unclassified_payload":
+        pieces.append("DATA: верхний протокол не распознан. Возможны нестандартный порт, неполный поток, шифрование или отсутствие dissector; это не означает атаку.")
     if row.get("dns_query_types"):
         pieces.append("типы DNS-запросов: " + ", ".join(map(str, row["dns_query_types"])))
     if row.get("dns_response_codes"):
@@ -210,7 +315,12 @@ def explain_packet(row: dict) -> str:
     if row.get("stream_id") not in (None, ""):
         pieces.append(f"номер потока: {row['stream_id']}")
     if row.get("info"):
-        pieces.append("сводка dissector: " + str(row["info"]).replace("\n", " ")[:700])
+        info_text = " ".join(str(row["info"]).replace("\r", " ").replace("\n", " ").split())
+        if row.get("http_methods") and "?" in info_text:
+            info_text = info_text.split("?", 1)[0] + " [query omitted]"
+        if row.get("ftp_commands"):
+            info_text = "FTP command metadata; arguments omitted"
+        pieces.append("сводка dissector: " + info_text[:700])
     raw_fields = row.get("decoded_fields") or {}
     if isinstance(raw_fields, dict):
         extra_lines = []
@@ -219,6 +329,8 @@ def explain_packet(row: dict) -> str:
                 continue
             label = FIELD_RU.get(str(field_name), "дополнительное поле dissector без словаря")
             values = str(field_value).replace("\n", " ").replace("\r", " ")
+            if str(field_name) == "http.request.uri":
+                values = values.split("?", 1)[0] + (" [query omitted]" if "?" in values else "")
             extra_lines.append(f"{label} [{field_name}] = {values[:500]}")
         if extra_lines:
             pieces.append("ПОЛЯ DISSECTOR: " + " ; ".join(extra_lines))

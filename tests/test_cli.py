@@ -328,12 +328,18 @@ def test_nmap_parser_and_russian_summary_include_compressed_port_states(tmp_path
 
 def test_prompt_wifi_credentials_uses_existing_validator_without_import_error(monkeypatch, tmp_path):
     report = Report(tmp_path / "report.txt")
-    answers = iter(["Lab: 5G"])
     monkeypatch.setattr("netra.core.fieldrun.yes_no", lambda prompt: True)
-    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     monkeypatch.setattr("netra.core.fieldrun.getpass.getpass", lambda prompt: "strong-passphrase")
 
-    credentials = prompt_wifi_credentials(report, monitor_mode=True)
+    credentials = prompt_wifi_credentials(
+        report,
+        monitor_mode=True,
+        selected_network={
+            "ssid": "Lab: 5G",
+            "security": "WPA2 CCMP PSK",
+            "is_open": False,
+        },
+    )
     report.close()
 
     assert credentials == ("Lab: 5G", "strong-passphrase")
