@@ -79,7 +79,7 @@ def test_potential_entry_points_are_embedded_in_the_single_report(tmp_path):
     assert "TELNET" in content
     assert "192.168.1.20:443" in content
     assert "192.168.1.20:3389" not in content
-    assert list(tmp_path.iterdir()) == [report_path]
+    assert {item.name for item in tmp_path.iterdir()} == {"report.txt", "diagnostics.log"}
 
 
 def test_detect_scopes_auto_reads_subnet_from_selected_default_route_interface(tmp_path, monkeypatch):
@@ -265,7 +265,7 @@ def test_capture_command_mirrors_human_stdout_and_stderr(tmp_path, capsys):
     assert "CAPTURE_STDERR_MARKER" in saved
 
 
-def test_capture_command_keeps_machine_xml_off_terminal_but_in_report(tmp_path, capsys):
+def test_capture_command_keeps_machine_xml_off_terminal_but_in_diagnostics(tmp_path, capsys):
     report = Report(tmp_path / "report.txt")
     helper = tmp_path / "fake_nmap.py"
     helper.write_text(
@@ -281,12 +281,14 @@ def test_capture_command_keeps_machine_xml_off_terminal_but_in_report(tmp_path, 
 
     terminal = capsys.readouterr().out
     saved = (tmp_path / "report.txt").read_text()
+    diagnostics = (tmp_path / "diagnostics.log").read_text()
     assert result == 0
     assert "<nmaprun>" in stdout
     assert "NMAP_PROGRESS_MARKER" in stderr
     assert "<nmaprun>" not in terminal
     assert "NMAP_PROGRESS_MARKER" in terminal
-    assert "<nmaprun>" in saved
+    assert "<nmaprun>" in diagnostics
+    assert "<nmaprun>" not in saved
 
 
 def test_nmap_parser_and_russian_summary_include_compressed_port_states(tmp_path):
