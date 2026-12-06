@@ -256,7 +256,6 @@ def analyze_device_profile(profile: dict) -> dict:
     hostnames = " ".join(_clean(item, 100).lower() for item in profile.get("hostnames", []))
     os_text = " ".join(_clean(item, 160).lower() for item in profile.get("os", []))
     fact_text = " ".join(value.lower() for values in facts.values() for value in values)
-    full_text = " ".join((hostnames, os_text, fact_text, names, products))
     roles_seen = " ".join(_clean(item, 100).lower() for item in profile.get("roles", []))
 
     candidates: dict[str, dict] = {}
@@ -274,7 +273,7 @@ def analyze_device_profile(profile: dict) -> dict:
     if "wi-fi-клиент" in roles_seen or "wi-fi клиент" in roles_seen:
         add("wifi_client", "wifi_observation", 4, "MAC наблюдался как Wi-Fi-клиент")
 
-    network_facts = facts.get("lldp_system_descriptions", []) + facts.get("cdp_platforms", []) + facts.get("cdp_software_versions", [])
+    network_facts = facts.get("lldp_system_names", []) + facts.get("lldp_system_descriptions", []) + facts.get("cdp_platforms", []) + facts.get("cdp_software_versions", [])
     if network_facts and _has_any(" ".join(network_facts).lower(), NETWORK_MARKERS):
         add("network_equipment", "lldp_cdp", 6, "LLDP/CDP advertises network platform or role", "; ".join(network_facts[:2]))
     snmp_facts = facts.get("snmp_strings", []) + facts.get("snmp_names", [])
@@ -302,7 +301,7 @@ def analyze_device_profile(profile: dict) -> dict:
         add("nas", "device_identifiers", 6, "Hostname, banner or protocol fact contains storage-appliance identifier")
     if ports & {2049, 3260, 548}:
         add("nas", "storage_services", 4, "NFS/iSCSI/AFP service observed", ",".join(map(str, sorted(ports & {2049, 3260, 548}))))
-    if ports & {445, 2049}:
+    if ports & {445} and ports & {2049}:
         add("nas", "file_service_combination", 3, "SMB and NFS both observed on the same profile")
 
     if "windows" in os_text or "microsoft windows" in os_text:
