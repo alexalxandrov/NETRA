@@ -30,8 +30,8 @@ class SudoLease:
             result = subprocess.run(
                 [self.sudo, "-v"],
                 stdin=None,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stdout=None,
+                stderr=None,
                 text=True,
                 errors="replace",
                 timeout=90,
