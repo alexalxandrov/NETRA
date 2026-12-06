@@ -56,7 +56,11 @@ def test_wifi_profile_keeps_credentials_in_private_files_not_command_args():
         )
         key_file = config / "80211_keys"
         assert key_file.is_file()
-        assert "strong-passphrase:Lab" in key_file.read_text()
+        import hashlib
+        expected_psk = hashlib.pbkdf2_hmac(
+            "sha1", b"strong-passphrase", b"Lab", 4096, 32
+        ).hex()
+        assert key_file.read_text().strip() == '"wpa-psk","' + expected_psk + '"'
         assert key_file.stat().st_mode & 0o777 == 0o600
         assert (config / "preferences").read_text().strip() == "wlan.enable_decryption: TRUE"
     finally:
