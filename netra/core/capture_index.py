@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from .database import Store
+from .decryption import redact_tshark_command, tshark_decryption_options
 from .intelligence import PacketAccumulator
 from .packet import FIELDS, classify_packet, parse_tshark_line
 
@@ -16,6 +17,7 @@ def index_capture(
     report,
     *,
     tls_keylog: Path | None = None,
+    wifi_credentials: tuple[str, str] | None = None,
     batch_size: int = 1000,
 ) -> tuple[int, dict]:
     """Read every frame once, persist packet metadata in bounded batches.
@@ -25,11 +27,10 @@ def index_capture(
     """
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
-    command = ["tshark", "-n", "-r", str(pcap)]
-    if tls_keylog is not None:
-        if not tls_keylog.is_file():
-            raise ValueError("TLS key log must be an existing regular file")
-        command.extend(["-o", f"tls.keylog_file:{tls_keylog}"])
+    command = [
+        "tshark", "-n", *tshark_decryption_options(tls_keylog, wifi_credentials),
+        "-r", str(pcap),
+    ]
     command.extend([
         "-T", "fields", "-E", "separator=/t", "-E", "quote=d",
         "-E", "occurrence=a",
@@ -40,10 +41,13 @@ def index_capture(
     report.section("STREAMING PCAPNG INDEX — SQLITE")
     report.write(f"Indexing metadata from: {pcap.name}")
     report.write(f"TLS key log supplied: {'yes' if tls_keylog else 'no'}")
-    report.write("$ " + " ".join(
-        "tshark -o tls.keylog_file:[provided]" if item.startswith("tls.keylog_file:") else item
-        for item in command
-    ))
+    safe_command = redact_tshark_command(command)
+    if tls_keylog is not None:
+        safe_command = [
+            "tls.keylog_file:[provided]" if item == f"tls.keylog_file:{tls_keylog}" else item
+            for item in safe_command
+        ]
+    report.write("$ " + " ".join(safe_command))
     accumulator = PacketAccumulator()
     stored = 0
     batch: list[dict] = []
