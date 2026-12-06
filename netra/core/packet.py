@@ -17,6 +17,12 @@ FIELDS = [
     "quic.version", "icmp.type", "icmpv6.type", "wlan.sa", "wlan.da",
     "wlan.bssid", "wlan.fc.type_subtype", "wlan.fc.protected", "wlan.seq",
     "radiotap.dbm_antsignal", "radiotap.channel.freq", "eapol.type",
+    "http.user_agent", "http.request.version", "http.server", "http.content_type",
+    "tls.handshake.extensions_alpn_str", "tls.handshake.extensions_supported_version",
+    "dhcp.option.hostname", "dhcp.option.vendor_class_id", "dhcp.option.dhcp",
+    "dns.a", "dns.aaaa", "llmnr.name", "nbns.name",
+    "ssdp.method", "ssdp.st", "ssdp.nt", "ssdp.usn",
+    "ftp.request.command", "ssh.protocol", "smb2.cmd", "sip.Method",
 ]
 BASE_FIELD_COUNT = 15
 LEGACY_FIELD_COUNT = 21
@@ -51,6 +57,11 @@ def classify_packet(row: dict) -> str:
     if protocol in {"telnet", "ftp", "ftp-data", "pop", "pop3", "imap", "smtp"} or ports & {21, 23, 25, 110, 143}:
         return "plaintext"
     # A generic data record on TCP/443 is still not proof that TLS was decoded.
+    if "wlan" in stack and (protocol == "data" or "data" in stack):
+        protected = str(row.get("wlan_protected") or "").strip().lower()
+        if protected in {"1", "true", "yes", "set"}:
+            return "wifi_encrypted"
+        return "wifi_data"
     if protocol == "data" or "data" in stack:
         return "unclassified_payload"
     if protocol in {"arp", "rarp"} or "arp" in stack:
@@ -139,6 +150,25 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
             "wifi_signal": extra.get("radiotap.dbm_antsignal", ""),
             "wifi_frequency": extra.get("radiotap.channel.freq", ""),
             "eapol_type": extra.get("eapol.type", ""),
+            "http_user_agents": [x for x in extra.get("http.user_agent", "").split(",") if x],
+            "http_versions": [x for x in extra.get("http.request.version", "").split(",") if x],
+            "http_servers": [x for x in extra.get("http.server", "").split(",") if x],
+            "http_content_types": [x for x in extra.get("http.content_type", "").split(",") if x],
+            "tls_alpn": [x for x in extra.get("tls.handshake.extensions_alpn_str", "").split(",") if x],
+            "tls_supported_versions": [x for x in extra.get("tls.handshake.extensions_supported_version", "").split(",") if x],
+            "dhcp_hostnames": [x for x in extra.get("dhcp.option.hostname", "").split(",") if x],
+            "dhcp_vendor_classes": [x for x in extra.get("dhcp.option.vendor_class_id", "").split(",") if x],
+            "dhcp_message_types": [x for x in extra.get("dhcp.option.dhcp", "").split(",") if x],
+            "dns_answers": [x for x in (extra.get("dns.a", "") + "," + extra.get("dns.aaaa", "")).split(",") if x],
+            "llmnr_names": [x for x in extra.get("llmnr.name", "").split(",") if x],
+            "nbns_names": [x for x in extra.get("nbns.name", "").split(",") if x],
+            "ssdp_methods": [x for x in extra.get("ssdp.method", "").split(",") if x],
+            "ssdp_targets": [x for x in (extra.get("ssdp.st", "") + "," + extra.get("ssdp.nt", "")).split(",") if x],
+            "ssdp_usn": [x for x in extra.get("ssdp.usn", "").split(",") if x],
+            "ftp_commands": [x for x in extra.get("ftp.request.command", "").split(",") if x],
+            "ssh_versions": [x for x in extra.get("ssh.protocol", "").split(",") if x],
+            "smb2_commands": [x for x in extra.get("smb2.cmd", "").split(",") if x],
+            "sip_methods": [x for x in extra.get("sip.Method", "").split(",") if x],
             "decoded_fields": extra,
         }
     except (ValueError, csv.Error, IndexError):
