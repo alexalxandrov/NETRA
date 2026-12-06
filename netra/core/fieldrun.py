@@ -2088,7 +2088,7 @@ def persist_scan_results(
                 f"[BASELINE/{finding['severity'].upper()}] {finding['title']}: "
                 f"{finding['evidence']} | {finding['recommendation']}"
             )
-        result = store.record_nmap_results(target, kind, normalized, exit_code, started)
+        result = store.record_nmap_results(target, kind, normalized, exit_code, started, run_tag=run_tag)
         nse_count = 0
         for host in records:
             evidence_items = [

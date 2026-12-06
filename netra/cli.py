@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         if report is not None:
             report.close()
         if run_dir is not None:
-            allowed = {"report.txt", "traffic_capture.pcapng"}
+            allowed = {"report.txt", "traffic_capture.pcapng", "diagnostics.log"}
             for item in run_dir.iterdir():
                 if item.name in allowed:
                     continue

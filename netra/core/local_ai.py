@@ -119,9 +119,13 @@ def run_local_ai_analysis(
             report.write("Локальная модель вернула пустой ответ.")
             return None
         print("\r[AI PROGRESS] complete" + " " * 48, flush=True)
-        report.write_live("ЛОКАЛЬНАЯ НЕЙРОСЕТЕВАЯ ИНТЕРПРЕТАЦИЯ (гипотезы требуют проверки):")
-        for line in answer[:18000].splitlines():
-            report.write_live(line)
+        report.write("Локальная нейросетевая интерпретация завершена; гипотезы требуют проверки.")
+        report.write(f"Полный ответ модели ({len(answer):,} символов) сохранён в diagnostics.log.")
+        report.write_raw("\n===== LOCAL OLLAMA INTERPRETATION =====\n" + answer[:60000] + "\n")
+        print("\nNETRA // LOCAL AI INTERPRETATION")
+        print(answer[:18000])
+        if len(answer) > 18000:
+            print("Полный ответ: diagnostics.log")
         return answer
     except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         report.write(f"Локальный AI-анализ не выполнен: {type(exc).__name__}: {exc}")
