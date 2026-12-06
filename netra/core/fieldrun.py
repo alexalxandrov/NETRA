@@ -169,6 +169,7 @@ class Report:
         decoders: dict[str, object] = {}
         buffers: dict[str, list[str]] = {"stdout": [], "stderr": []}
         byte_counts = {"stdout": 0, "stderr": 0}
+        last_output_char = {"stdout": "", "stderr": ""}
         separate_stderr = proc.stderr is not None
         last_display_channel: str | None = None
 
@@ -253,6 +254,7 @@ class Report:
                         text = decoders[channel].decode(chunk)
                         if not text:
                             continue
+                        last_output_char[channel] = text[-1]
                         if capture:
                             buffers[channel].append(text)
                         if not capture:
@@ -267,6 +269,7 @@ class Report:
                     else:
                         tail = decoders[channel].decode(b"", final=True)
                         if tail:
+                            last_output_char[channel] = tail[-1]
                             if capture:
                                 buffers[channel].append(tail)
                             if not capture:
@@ -301,17 +304,17 @@ class Report:
             f"stderr={byte_counts['stderr']:,} bytes; timed_out={timed_out}; "
             f"disk_guard={disk_guard_triggered}"
         )
-        if stdout and not stdout.endswith("\n"):
-            if not capture:
-                self.write_raw("\n")
-            if not hide_machine_stdout:
+        if capture:
+            if stdout and not stdout.endswith("\n") and not hide_machine_stdout:
                 sys.stdout.write("\n")
                 sys.stdout.flush()
-        if stderr and not stderr.endswith("\n"):
-            if not capture:
-                self.write_raw("\n")
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+            if stderr and not stderr.endswith("\n"):
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+        else:
+            for channel in ("stdout", "stderr"):
+                if byte_counts[channel] and last_output_char[channel] != "\n":
+                    self.write_raw("\n")
         return rc, stdout, stderr, timed_out, disk_guard_triggered
 
     def stream_command(
