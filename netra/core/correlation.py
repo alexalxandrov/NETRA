@@ -188,12 +188,23 @@ def render_correlation_report(report, result: dict, *, terminal: bool = True) ->
         )
         lines.extend("  EVIDENCE | " + fact for fact in item["evidence"])
         lines.extend("  HARDWARE | " + fact for fact in item["hardware_facts"])
-        for service in item["services"]:
+        for classification in item.get("device_classifications", []):
+            lines.append(
+                f"  CLASSIFICATION | {classification['label']} | {classification['confidence']} | "
+                f"rule_score={classification['rule_score']} | "
+                f"sources={','.join(classification['evidence_sources'])}"
+            )
+            lines.extend("    WHY | " + reason for reason in classification["evidence"])
+        for service in item.get("services", []):
             lines.append(
                 f"  SERVICE | {service.get('protocol')}/{service.get('port')} "
                 f"{service.get('name') or ''} {service.get('product') or ''} "
                 f"{service.get('version') or ''}".strip()
             )
+            if service.get("knowledge_description"):
+                lines.append("    PURPOSE | " + service["knowledge_description"])
+                lines.append("    CONTEXT | " + service["knowledge_context"])
+                lines.append("    BASIS | " + service["knowledge_basis"])
     for item in result["unattached_hardware_observations"]:
         lines.append(f"UNATTACHED | {item['entity']}")
         lines.extend("  FACT | " + fact for fact in item["facts"])
