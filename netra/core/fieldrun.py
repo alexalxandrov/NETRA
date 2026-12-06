@@ -23,14 +23,18 @@ from typing import TextIO
 from .toolbox import TOOL_CATALOG
 from .capture_index import index_capture
 from .database import Store
-from .decryption import TsharkDecryptionProfile, redact_tshark_command, tshark_decryption_options
+from .decryption import (
+    TsharkDecryptionProfile, redact_tshark_command,
+    tshark_decryption_options, validate_wifi_credentials,
+)
+from .privileges import SudoLease
 from .intelligence import findings_from_packet_summary, render_intelligence
 from .device_analysis import (
     choose_analysis_targets, traffic_analysis_commands,
     summarize_device_findings,
 )
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -60,6 +64,8 @@ class Report:
         self.decryption_profile: TsharkDecryptionProfile | None = None
         self.assessment_store: Store | None = None
         self.assessment_tag: str | None = None
+        self.sudo_lease: SudoLease | None = None
+        self.packet_detail = False
 
     def close(self) -> None:
         if self.assessment_store is not None and self.assessment_tag:
@@ -76,6 +82,11 @@ class Report:
                     self.write("SQLite: assessment closed as interrupted_or_aborted.")
             except Exception as exc:
                 self.write(f"SQLite assessment shutdown error: {type(exc).__name__}: {exc}")
+        if self.sudo_lease is not None:
+            sudo_error = self.sudo_lease.close()
+            if sudo_error:
+                self.write("[DEBUG] sudo ticket refresh stopped: " + sudo_error)
+            self.sudo_lease = None
         self.stream.flush()
         self.stream.close()
         if self.decryption_profile is not None:
@@ -157,6 +168,7 @@ class Report:
         channels: dict[str, object] = {}
         decoders: dict[str, object] = {}
         buffers: dict[str, list[str]] = {"stdout": [], "stderr": []}
+        byte_counts = {"stdout": 0, "stderr": 0}
         separate_stderr = proc.stderr is not None
         last_display_channel: str | None = None
 
@@ -237,10 +249,12 @@ class Report:
                         chunk = b""
 
                     if chunk:
+                        byte_counts[channel] += len(chunk)
                         text = decoders[channel].decode(chunk)
                         if not text:
                             continue
-                        buffers[channel].append(text)
+                        if capture:
+                            buffers[channel].append(text)
                         if not capture:
                             self.write_raw(text)
                         show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
@@ -253,7 +267,8 @@ class Report:
                     else:
                         tail = decoders[channel].decode(b"", final=True)
                         if tail:
-                            buffers[channel].append(tail)
+                            if capture:
+                                buffers[channel].append(tail)
                             if not capture:
                                 self.write_raw(tail)
                             show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
@@ -279,8 +294,13 @@ class Report:
         elif timed_out and rc == 0:
             rc = 124
 
-        stdout = "".join(buffers["stdout"])
-        stderr = "".join(buffers["stderr"])
+        stdout = "".join(buffers["stdout"]) if capture else ""
+        stderr = "".join(buffers["stderr"]) if capture else ""
+        self.write(
+            f"[DEBUG] {label}: returncode={rc}; stdout={byte_counts['stdout']:,} bytes; "
+            f"stderr={byte_counts['stderr']:,} bytes; timed_out={timed_out}; "
+            f"disk_guard={disk_guard_triggered}"
+        )
         if stdout and not stdout.endswith("\n"):
             if not capture:
                 self.write_raw("\n")
@@ -301,7 +321,9 @@ class Report:
         minimum_free_bytes: int = MIN_CAPTURE_FREE_BYTES,
     ) -> int:
         self.write(f"\n[COMMAND] {label}")
-        self.write("$ " + shlex.join(redact_tshark_command(command)))
+        safe_command = shlex.join(redact_tshark_command(command))
+        self.write("$ " + safe_command)
+        print(f"\033[90m[COMMAND]\033[0m $ {safe_command}")
         print(f"\033[96m[RUN]\033[0m {label}")
         started = time.monotonic()
         started_at = dt.datetime.now().astimezone().isoformat()
@@ -344,7 +366,9 @@ class Report:
     ) -> tuple[int, str, str]:
         """Capture parser output while displaying human-readable tool output live."""
         self.write(f"\n[COMMAND] {label}")
-        self.write("$ " + shlex.join(redact_tshark_command(command)))
+        safe_command = shlex.join(redact_tshark_command(command))
+        self.write("$ " + safe_command)
+        print(f"\033[90m[COMMAND]\033[0m $ {safe_command}")
         print(f"\033[96m[RUN]\033[0m {label}")
         started = time.monotonic()
         started_at = dt.datetime.now().astimezone().isoformat()
@@ -970,16 +994,27 @@ def analyze_capture(
         "Полная индексация всех кадров в SQLite выполняется отдельным потоковым этапом; "
         "дублировать каждую строку пакета в report.txt не требуется."
     )
-    if yes_no(
-        "Включить подробную построчную расшифровку первых 3000 пакетов? "
-        "Это может увеличить отчёт и занять время."
+    if getattr(report, "packet_detail", False):
+        report.write(
+            "Включён полный разбор: TShark -V обработает все кадры PCAPNG; "
+            "дополнительно выполняется русское детерминированное пояснение каждого кадра."
+        )
+        results["Verbose packet dissection"] = report.stream_command(
+            "Полная структурная расшифровка ВСЕХ кадров TShark -V",
+            [*tshark_base, "-r", str(pcap), "-V"],
+            timeout=7200, disk_guard_path=pcap.parent,
+        )
+    elif yes_no(
+        "Выполнить подробный TShark -V для первых 3000 кадров? "
+        "Полный разбор всех кадров можно включить отдельным подтверждением."
     ):
         results["Verbose packet dissection"] = report.stream_command(
-            "Verbose packet dissection — first 3000 frames",
-            [*tshark_base, "-r", str(pcap), "-c", "3000", "-V"], timeout=1800,
+            "Подробная структурная расшифровка первых 3000 кадров",
+            [*tshark_base, "-r", str(pcap), "-c", "3000", "-V"],
+            timeout=1800, disk_guard_path=pcap.parent,
         )
     else:
-        report.write("Verbose packet dissection skipped by operator.")
+        report.write("Подробная структурная расшифровка TShark -V пропущена оператором.")
 
     for binary, command in [
         ("capinfos", ["capinfos", str(pcap)]),
@@ -1017,6 +1052,16 @@ def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
             {"id": item.get("id", ""), "output": item.get("output", "")}
             for item in host.findall("./hostscript/script")
         ]
+        extra_port_states = []
+        for extra in host.findall("./ports/extraports"):
+            extra_port_states.append({
+                "state": extra.get("state", ""),
+                "count": int(extra.get("count", "0") or 0),
+                "reasons": [
+                    {"reason": item.get("reason", ""), "count": int(item.get("count", "0") or 0)}
+                    for item in extra.findall("extrareasons")
+                ],
+            })
         services = []
         for port in host.findall("./ports/port"):
             state, service = port.find("state"), port.find("service")
@@ -1050,6 +1095,7 @@ def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
             "os_accuracy": os_element.get("accuracy", "") if os_element is not None else "",
             "host_scripts": host_scripts,
             "services": services,
+            "extra_port_states": extra_port_states,
         })
     return records
 
@@ -1227,6 +1273,7 @@ def quick_port_scan(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
     )
     records = parse_nmap_xml(xml)
     report.write(f"Fast TCP scan exit={rc}; returned hosts={len(records)}")
+    render_nmap_scan_summary(report, "Быстрый TCP scan", records)
     for host in records:
         opened = [service for service in host["services"] if service["state"] == "open"]
         report.write(f"{host['address']}: {len(opened)} open TCP service(s)")
@@ -1236,6 +1283,48 @@ def quick_port_scan(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
                 f"{service['product']} {service['version']} {service['extrainfo']}".rstrip()
             )
     return records
+
+
+def render_nmap_scan_summary(
+    report: Report, label: str, records: list[dict[str, Any]],
+) -> None:
+    """Render Nmap port state totals and explicit open/filtered service records."""
+    state_ru = {
+        "open": "открыто", "closed": "закрыто", "filtered": "фильтруется",
+        "open|filtered": "открыто|фильтруется",
+        "closed|filtered": "закрыто|фильтруется",
+        "unfiltered": "не фильтруется",
+    }
+    for host in records:
+        counts: dict[str, int] = {}
+        for service in host.get("services", []):
+            state = str(service.get("state") or "unknown")
+            counts[state] = counts.get(state, 0) + 1
+        for item in host.get("extra_port_states", []):
+            state = str(item.get("state") or "unknown")
+            counts[state] = counts.get(state, 0) + int(item.get("count") or 0)
+        state_text = ", ".join(
+            f"{state_ru.get(state, state)}: {count}"
+            for state, count in sorted(counts.items())
+        ) or "сведения о состояниях портов отсутствуют"
+        report.write(f"{label} — {host['address']}: {state_text}")
+        for service in sorted(
+            host.get("services", []),
+            key=lambda item: (item.get("protocol", "tcp"), int(item.get("port") or 0)),
+        ):
+            state = str(service.get("state") or "")
+            if state not in {"open", "open|filtered", "filtered"}:
+                continue
+            detail = " ".join(
+                value for value in (
+                    str(service.get("name") or ""), str(service.get("product") or ""),
+                    str(service.get("version") or ""), str(service.get("extrainfo") or ""),
+                ) if value
+            ) or "служба не идентифицирована"
+            report.write(
+                f"  {service.get('protocol', 'tcp')}/{service.get('port')} "
+                f"[{state_ru.get(state, state)}; причина={service.get('reason') or 'не указана'}] — {detail}"
+            )
 
 
 def potential_entry_points(report: Report, records: list[dict[str, Any]]) -> None:
@@ -1482,18 +1571,21 @@ def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
         extended.extend(full_records)
         report.write(f"Full TCP scan exit={rc}; hosts with XML={len(full_records)}")
     if yes_no(
-        f"Запустить UDP inventory top 50 для {len(hosts)} узлов? UDP может сканироваться долго."
+        f"Запустить полный UDP sweep портов 1–65535 для {len(hosts)} узлов? "
+        "Это очень долгая проверка; UDP может занять десятки минут или часы."
     ):
         command = [
-            "nmap", "-n", "-sU", "--top-ports", "50", "-sV", "--version-light",
-            "-T4", "--max-retries", "1", "--host-timeout", "5m", "-oX", "-", *hosts,
+            "nmap", "-n", "-sU", "-p-", "-sV", "--version-light", "--reason",
+            "-T3", "--max-retries", "1", "--host-timeout", "30m", "-oX", "-", *hosts,
         ]
         rc, xml, _ = report.capture_command(
-            "Nmap UDP top-50 scan", command, timeout=max(1800, 600 * len(hosts)),
+            "Nmap FULL UDP sweep — ports 1-65535", command,
+            timeout=max(3600, 2400 * len(hosts)),
         )
         udp_records = parse_nmap_xml(xml)
         extended.extend(udp_records)
-        report.write(f"UDP scan exit={rc}; hosts with XML={len(udp_records)}")
+        report.write(f"Полный UDP sweep exit={rc}; узлов в XML={len(udp_records)}")
+        render_nmap_scan_summary(report, "Полный UDP sweep 1–65535", udp_records)
     return extended
 
 
@@ -1645,12 +1737,11 @@ def prompt_wifi_credentials(
     if not yes_no("Есть пароль своей WPA/WPA2 Personal сети для попытки дешифрования кадров?"):
         report.write("No Wi-Fi decryption key supplied.")
         return None
-    from .decryption import wifi_wpa_options
     while True:
         ssid = input("SSID своей Wi-Fi сети: ").strip()
         passphrase = getpass.getpass("WPA/WPA2 passphrase (ввод скрыт): ")
         try:
-            wifi_wpa_options(ssid, passphrase)
+            validate_wifi_credentials(ssid, passphrase)
             report.write(
                 "WPA/WPA2 key and SSID supplied by operator. Secret is not written to report or SQLite."
             )
@@ -1669,6 +1760,7 @@ def merge_service_records(*record_sets: list[dict[str, Any]]) -> list[dict[str, 
         for host in records:
             current = merged.setdefault(host["address"], {
                 "address": host["address"], "services": [], "host_scripts": [],
+                "extra_port_states": [],
             })
             for field in ("mac", "vendor", "hostname", "os_guess", "os_accuracy", "status", "status_reason"):
                 if host.get(field):
@@ -1695,6 +1787,9 @@ def merge_service_records(*record_sets: list[dict[str, Any]]) -> list[dict[str, 
                 }.values())
                 services[key] = combined
             current["services"] = list(services.values())
+            for item in host.get("extra_port_states", []):
+                if item not in current["extra_port_states"]:
+                    current["extra_port_states"].append(item)
     return [merged[address] for address in sorted(merged, key=lambda x: (ipaddress.ip_address(x).version, int(ipaddress.ip_address(x))))]
 
 
@@ -1785,6 +1880,13 @@ def run_field_session(report: Report, output_dir: Path) -> int:
     report.write(f"Run tag: {run_tag}")
     report.write(f"Started: {dt.datetime.now().astimezone().isoformat()}")
     report.write(f"Output directory: {output_dir}")
+    report.write("[DEBUG] NETRA остаётся обычным пользователем; sudo-ticket запрашивается в основном терминале.")
+    report.sudo_lease = SudoLease()
+    sudo_ok, sudo_message = report.sudo_lease.start()
+    if sudo_ok:
+        report.write("[DEBUG] sudo-ticket получен; фоновое обновление разрешений включено.")
+    else:
+        report.write("[WARNING] sudo недоступен; привилегированные операции могут завершаться ошибкой: " + sudo_message)
     report.write("Output contract: report.txt + traffic_capture.pcapng; SQLite archive is stored outside the session folder.")
 
     try:
@@ -1870,6 +1972,10 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         return 3
 
     report.write(f"Capture stopped; exit={capture_rc}; PCAPNG size={pcap.stat().st_size} bytes.")
+    report.packet_detail = yes_no(
+        "Записать русское пояснение КАЖДОГО кадра в report.txt и выполнить TShark -V "
+        "для всего файла? Это может создать очень большой отчёт и занять много времени."
+    )
     analyze_capture(report, pcap, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
 
     packet_summary: dict[str, Any] = {}
@@ -1928,22 +2034,34 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             )
             deep_records = parse_nmap_xml(deep_xml)
             report.write(f"Полный TCP sweep: exit={deep_rc}; устройств в XML={len(deep_records)}")
+            render_nmap_scan_summary(report, "Полный TCP sweep 1–65535", deep_records)
             persist_scan_results(
                 report, store, run_tag, ", ".join(device_targets),
                 "focused-full-tcp", deep_records, deep_rc,
             )
 
+            full_udp = yes_no(
+                f"Проверить ВСЕ UDP-порты 1–65535 на {len(device_targets)} выбранных устройствах? "
+                "Это существенно дольше top-100 и может занять десятки минут на узел."
+            )
+            udp_ports = ["-p-"] if full_udp else ["--top-ports", "100"]
+            udp_label = (
+                "Полная UDP-инвентаризация портов 1–65535"
+                if full_udp else "UDP inventory — top 100 ports"
+            )
             udp_command = [
-                "nmap", "-n", "-Pn", "-sU", "--top-ports", "100", "-sV",
+                "nmap", "-n", "-Pn", "-sU", *udp_ports, "-sV",
                 "--version-light", "--reason", "-T3", "--max-retries", "1",
                 "--host-timeout", "30m", "-oX", "-", *device_targets,
             ]
             udp_rc, udp_xml, _ = report.capture_command(
-                "UDP inventory — top 100 ports on selected devices",
-                udp_command, timeout=max(1800, 2400 * len(device_targets)),
+                udp_label, udp_command,
+                timeout=max(3600, 2400 * len(device_targets)) if full_udp
+                else max(1800, 1800 * len(device_targets)),
             )
             udp_records = parse_nmap_xml(udp_xml)
             report.write(f"UDP inventory: exit={udp_rc}; устройств в XML={len(udp_records)}")
+            render_nmap_scan_summary(report, udp_label, udp_records)
             persist_scan_results(
                 report, store, run_tag, ", ".join(device_targets),
                 "focused-udp-top-100", udp_records, udp_rc,
