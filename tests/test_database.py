@@ -102,3 +102,28 @@ def test_clear_all_removes_all_database_sections(tmp_path):
     }
     assert store.services() == []
     assert store.scan_runs() == []
+
+
+def test_persists_dns_tls_packet_metadata_and_finding(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    store.packet_many([{
+        "time": "2026-01-01T00:00:00Z", "number": 1,
+        "src": "192.0.2.1", "dst": "198.51.100.2",
+        "protocol": "tls", "length": 90,
+        "dns_names": ["example.org"], "tls_names": ["www.example.org"],
+        "category": "tls",
+    }])
+    packet = store.recent_packets(1)[0]
+    assert packet["dns_names"] == '["example.org"]'
+    assert packet["tls_names"] == '["www.example.org"]'
+    assert packet["category"] == "tls"
+
+    store.start_assessment("run-1", "eth0", ["192.0.2.0/24"], "capture.pcapng")
+    store.record_finding("run-1", "192.0.2.1", {
+        "category": "service", "severity": "high", "title": "Telnet visible",
+        "confidence": "medium", "evidence": "tcp/23 open",
+        "recommendation": "disable telnet",
+    })
+    assert store.findings("run-1")[0]["evidence"] == "tcp/23 open"
+    store.finish_assessment("run-1", "completed")
+    assert store.assessments()[0]["status"] == "completed"
