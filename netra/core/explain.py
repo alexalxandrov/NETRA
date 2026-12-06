@@ -156,8 +156,11 @@ def summarize_packet_activity(row: dict) -> str | None:
     if row.get("dns_names"):
         name = _safe_text(", ".join(row["dns_names"]), 180)
         answers = _safe_text(", ".join(row.get("dns_answers") or []), 180)
-        suffix = f"; ответ: {answers}" if answers else ""
-        return f"DNS: {source} запросил {name}{suffix}"
+        if row.get("dns_response"):
+            suffix = f" -> {answers}" if answers else ""
+            return f"DNS: сервер {source} отправил ответ для {name}{suffix}"
+        suffix = f"; ответ в кадре: {answers}" if answers else ""
+        return f"DNS: клиент {source} запросил {name}{suffix}"
     stack = str(row.get("protocol_stack") or "").lower().split(":")
     if "llmnr" in stack and row.get("dns_names"):
         return f"LLMNR: {source} запросил локальное имя {_safe_text(', '.join(row['dns_names']), 180)}"
@@ -170,10 +173,21 @@ def summarize_packet_activity(row: dict) -> str | None:
     if row.get("ftp_commands"):
         return f"FTP: {source} -> {destination}; команда {_safe_text(', '.join(row['ftp_commands']), 80)}"
     if row.get("smb2_commands"):
-        names = {"0": "NEGOTIATE", "1": "SESSION_SETUP", "3": "TREE_CONNECT",
-                 "5": "CREATE", "6": "CLOSE", "8": "READ", "9": "WRITE",
-                 "11": "IOCTL", "14": "QUERY_INFO"}
-        commands = [names.get(str(value), str(value)) for value in row["smb2_commands"]]
+        names = {
+            0: "NEGOTIATE", 1: "SESSION_SETUP", 2: "LOGOFF", 3: "TREE_CONNECT",
+            4: "TREE_DISCONNECT", 5: "CREATE", 6: "CLOSE", 7: "FLUSH",
+            8: "READ", 9: "WRITE", 10: "LOCK", 11: "IOCTL", 12: "CANCEL",
+            13: "ECHO", 14: "QUERY_DIRECTORY", 15: "CHANGE_NOTIFY",
+            16: "QUERY_INFO", 17: "SET_INFO", 18: "OPLOCK_BREAK",
+        }
+        commands = []
+        for value in row["smb2_commands"]:
+            try:
+                code = int(str(value), 0)
+            except ValueError:
+                commands.append(str(value))
+            else:
+                commands.append(names.get(code, f"SMB2 command {code}"))
         return f"SMB2: {source} -> {destination}; операция {', '.join(commands)}"
     if row.get("protocol") == "ssdp" or "ssdp" in str(row.get("protocol_stack") or "").lower().split(":"):
         method = _safe_text(", ".join(row.get("http_methods") or []), 60)
@@ -310,6 +324,8 @@ def explain_packet(row: dict) -> str:
                 continue
             label = FIELD_RU.get(str(field_name), "дополнительное поле dissector без словаря")
             values = str(field_value).replace("\n", " ").replace("\r", " ")
+            if str(field_name) == "http.request.uri":
+                values = values.split("?", 1)[0] + (" [query omitted]" if "?" in values else "")
             extra_lines.append(f"{label} [{field_name}] = {values[:500]}")
         if extra_lines:
             pieces.append("ПОЛЯ DISSECTOR: " + " ; ".join(extra_lines))
