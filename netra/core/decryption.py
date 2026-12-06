@@ -6,14 +6,13 @@ import csv
 import hashlib
 import os
 import tempfile
-from urllib.parse import quote
 
 
 def validate_wifi_credentials(ssid: str, passphrase: str) -> None:
     """Validate WPA/WPA2 Personal inputs without returning or formatting secrets."""
     if not ssid or len(ssid.encode("utf-8")) > 32:
         raise ValueError("SSID must contain 1–32 UTF-8 bytes")
-    if not 8 <= len(passphrase) <= 63:
+    if not 8 <= len(passphrase.encode("utf-8")) <= 63:
         raise ValueError("WPA/WPA2 passphrase must contain 8–63 characters")
     if any(ord(char) < 32 or ord(char) == 127 for char in ssid + passphrase):
         raise ValueError("SSID/passphrase cannot contain control characters")
