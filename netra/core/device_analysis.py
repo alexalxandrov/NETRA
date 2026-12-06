@@ -121,7 +121,7 @@ def choose_analysis_targets(
             continue
         if not selected:
             print("Расширенный аудит не выбран; останется быстрая инвентаризация.")
-            return [], False
+            return [], True
         print(f"NETRA // выбрано узлов для расширенного аудита: {len(selected)}")
         for address in selected:
             print(f"  [TARGET] {address}")
