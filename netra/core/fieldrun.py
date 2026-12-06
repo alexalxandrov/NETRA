@@ -212,7 +212,7 @@ class Report:
         try:
             while selector.get_map() or proc.poll() is None:
                 now = time.monotonic()
-                if termination_stage == 0 and deadline is not None and now >= deadline and proc.poll() is None:
+                if termination_stage == 0 and deadline is not None and now >= deadline:
                     timed_out = True
                     termination_stage = 1
                     self._signal_group(proc, signal.SIGINT if interrupt_on_timeout else signal.SIGTERM)
@@ -223,7 +223,6 @@ class Report:
                 if (
                     termination_stage == 0
                     and disk_guard_path is not None
-                    and proc.poll() is None
                 ):
                     try:
                         free_bytes = shutil.disk_usage(disk_guard_path).free
@@ -239,11 +238,11 @@ class Report:
                         print("\n[SAFETY] Недостаточно свободного места; захват завершается корректно.")
                         self._signal_group(proc, signal.SIGINT)
                         termination_deadline = time.monotonic() + interrupt_grace_seconds
-                elif termination_stage == 1 and now >= termination_deadline and proc.poll() is None:
+                elif termination_stage == 1 and now >= termination_deadline:
                     termination_stage = 2
                     self._signal_group(proc, signal.SIGTERM)
                     termination_deadline = now + terminate_grace_seconds
-                elif termination_stage == 2 and now >= termination_deadline and proc.poll() is None:
+                elif termination_stage == 2 and now >= termination_deadline:
                     termination_stage = 3
                     self._signal_group(proc, signal.SIGKILL)
                     termination_deadline = now + kill_grace_seconds
@@ -887,7 +886,7 @@ def capture_network(report: Report, interface: str, seconds: int | None, pcap: P
 
 
 def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: Path) -> int:
-    """Capture Wi-Fi passively and always try to restore the adapter on exit."""
+    """Run a bounded passive Wi-Fi survey, restore the radio, then convert its capture."""
     if not shutil.which("airmon-ng") or not shutil.which("airodump-ng"):
         report.write("Monitor mode unavailable: install aircrack-ng.")
         return 127
@@ -904,6 +903,7 @@ def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: P
 
     rc = 1
     monitor_if = ""
+    capture_source: Path | None = None
     with tempfile.TemporaryDirectory(prefix="netra-wireless-", dir=pcap.parent) as tmp:
         work = Path(tmp)
         try:
@@ -917,6 +917,11 @@ def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: P
                 return rc
 
             prefix = work / "survey"
+            report.write(
+                f"Wi-Fi RF survey deadline: {seconds} seconds."
+                if seconds is not None
+                else "Wi-Fi RF survey has no wall-clock deadline; Ctrl+C stops it."
+            )
             rc = report.stream_command(
                 "Passive Wi-Fi channel survey",
                 _privileged([
@@ -953,13 +958,7 @@ def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: P
                 report.write(path.read_text(encoding="utf-8", errors="replace"))
             caps = sorted(work.glob("survey-*.cap"))
             if caps:
-                converted = report.stream_command(
-                    "Convert 802.11 capture to final PCAPNG",
-                    ["tshark", "-n", "-r", str(caps[0]), "-w", str(pcap)], timeout=1800,
-                    disk_guard_path=pcap.parent,
-                )
-                if converted:
-                    rc = converted
+                capture_source = caps[0]
             else:
                 report.write("No airodump-ng capture file was produced.")
                 rc = rc or 1
@@ -978,6 +977,22 @@ def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: P
                     timeout=90,
                 )
             restore_wifi(report, interface, radio, connection, nm_active)
+
+        # This is post-processing, not RF capture: the radio has already returned
+        # to managed mode and the user can reconnect/use the adapter during conversion.
+        if capture_source is not None:
+            report.write(
+                "RF capture has stopped and Wi-Fi monitor mode is restored. "
+                "Converting the saved capture to PCAPNG; no further scanning is occurring."
+            )
+            converted = report.stream_command(
+                "Convert 802.11 capture to final PCAPNG",
+                ["tshark", "-n", "-r", str(capture_source), "-w", str(pcap)],
+                timeout=1800,
+                disk_guard_path=pcap.parent,
+            )
+            if converted:
+                rc = converted
     return rc
 
 
