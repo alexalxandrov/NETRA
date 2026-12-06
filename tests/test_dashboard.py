@@ -71,7 +71,7 @@ def test_dashboard_is_standalone_dark_and_xss_safe():
     assert "NETWORK INTELLIGENCE GRID" in page
     assert "ASSET INVENTORY" in page
     assert "PROTOCOL MATRIX" in page
-    assert "background:#05090b" in page
+    assert "--bg:#05090b" in page
     assert "</script><script>alert(1)</script>" not in page
     assert "https://" not in page
     assert "http://" not in page
