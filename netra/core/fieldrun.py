@@ -336,7 +336,8 @@ class Report:
                 stdin=None,
                 text=False,
                 bufsize=0,
-                start_new_session=True,
+                start_new_session=False,
+                process_group=0,
                 env=self.child_env,
             )
             rc, _, _, timed_out, disk_guard_triggered = self._pump_process(
@@ -382,7 +383,8 @@ class Report:
                 stdin=None,
                 text=False,
                 bufsize=0,
-                start_new_session=True,
+                start_new_session=False,
+                process_group=0,
                 env=self.child_env,
             )
             rc, stdout, stderr, timed_out, _disk_guard_triggered = self._pump_process(
