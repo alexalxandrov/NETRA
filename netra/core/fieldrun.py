@@ -1617,14 +1617,33 @@ def merge_service_records(*record_sets: list[dict[str, Any]]) -> list[dict[str, 
     merged: dict[str, dict[str, Any]] = {}
     for records in record_sets:
         for host in records:
-            current = merged.setdefault(host["address"], {"address": host["address"], "services": []})
+            current = merged.setdefault(host["address"], {
+                "address": host["address"], "services": [], "host_scripts": [],
+            })
+            for field in ("mac", "vendor", "hostname", "os_guess", "os_accuracy", "status", "status_reason"):
+                if host.get(field):
+                    current[field] = host[field]
+            known_host_scripts = {
+                (item.get("id"), item.get("output")) for item in current["host_scripts"]
+            }
+            for item in host.get("host_scripts", []):
+                key = (item.get("id"), item.get("output"))
+                if key not in known_host_scripts:
+                    current["host_scripts"].append(item)
+                    known_host_scripts.add(key)
             services = {
                 (item.get("protocol", "tcp"), item.get("port")): item
                 for item in current["services"]
             }
             for service in host.get("services", []):
                 key = (service.get("protocol", "tcp"), service.get("port"))
-                services[key] = service
+                previous = services.get(key, {})
+                combined = {**previous, **service}
+                combined["scripts"] = list({
+                    (item.get("id"), item.get("output")): item
+                    for item in [*previous.get("scripts", []), *service.get("scripts", [])]
+                }.values())
+                services[key] = combined
             current["services"] = list(services.values())
     return [merged[address] for address in sorted(merged, key=lambda x: (ipaddress.ip_address(x).version, int(ipaddress.ip_address(x))))]
 
@@ -1815,6 +1834,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         report.write("Operator declined active checks.")
     else:
         hosts = discover_hosts(report, scopes, interface)
+        hosts = expand_targets_with_nse(report, scopes, interface, hosts)
         records = quick_port_scan(report, hosts)
         potential_entry_points(report, records)
         persist_scan_results(report, store, run_tag, ", ".join(scopes), "fast-tcp-top-100", records, 0)
@@ -1878,7 +1898,13 @@ def run_field_session(report: Report, output_dir: Path) -> int:
 
         # These checks are bounded to the current explicitly approved inventory.
         metasploit_checks(report, analysis_records)
-        safe_nse(report, analysis_records)
+        nse_records = safe_nse(report, analysis_records)
+        if nse_records:
+            persist_scan_results(
+                report, store, run_tag, ", ".join(host["address"] for host in nse_records),
+                "safe-nse", nse_records, 0,
+            )
+            analysis_records = merge_service_records(analysis_records, nse_records)
         supplemental_services(report, analysis_records)
         nikto_checks(report, analysis_records)
         local_audit(report)
@@ -1898,7 +1924,14 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             )
             analysis_records = merge_service_records(analysis_records, extended_records)
             potential_entry_points(report, extended_records)
-            safe_nse(report, extended_records)
+            extra_nse_records = safe_nse(report, extended_records)
+            if extra_nse_records:
+                persist_scan_results(
+                    report, store, run_tag,
+                    ", ".join(host["address"] for host in extra_nse_records),
+                    "safe-nse-extended", extra_nse_records, 0,
+                )
+                analysis_records = merge_service_records(analysis_records, extra_nse_records)
         records = analysis_records
 
     device_findings = persist_findings(report, store, run_tag, records)
