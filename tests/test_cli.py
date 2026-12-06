@@ -3,7 +3,7 @@ import sys
 import pytest
 
 from netra.cli import create_run_dir, main, prompt_output_root
-from netra.core.fieldrun import (Report, detect_scopes, discover_hosts, parse_nmap_xml, potential_entry_points, prompt_integer, prompt_wifi_credentials, quick_port_scan, render_nmap_scan_summary, extended_scans, select_scopes, select_interface, validate_scope, yes_no)
+from netra.core.fieldrun import (Report, detect_scopes, discover_hosts, parse_nmap_xml, potential_entry_points, prompt_integer, prompt_wifi_credentials, quick_port_scan, render_nmap_scan_summary, extended_scans, select_scopes, select_interface, validate_scope, yes_no, logged_yes_no)
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -388,3 +388,32 @@ def test_extended_scans_runs_full_tcp_and_udp_ranges_and_reports_both(tmp_path, 
     assert "UDP PORT LIST" in saved
     assert "Полный TCP sweep 1–65535" in terminal
     assert "Полный UDP sweep 1–65535" in terminal
+
+
+def test_stream_command_can_suppress_large_output_from_terminal_but_keep_report(tmp_path, capsys):
+    report = Report(tmp_path / "report.txt")
+    command = [sys.executable, "-c", "print('LARGE_VERBOSE_OUTPUT_MARKER')"]
+
+    result = report.stream_command(
+        "Suppressed verbose output test", command, timeout=10, terminal_output=False
+    )
+    report.close()
+
+    terminal = capsys.readouterr().out
+    saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    assert result == 0
+    assert "\\nLARGE_VERBOSE_OUTPUT_MARKER\\n" not in terminal
+    assert "LARGE_VERBOSE_OUTPUT_MARKER" in saved
+    assert "дублирование в терминал отключено" in terminal
+
+
+def test_logged_yes_no_persists_prompt_and_operator_answer(tmp_path, monkeypatch):
+    report = Report(tmp_path / "report.txt")
+    monkeypatch.setattr("builtins.input", lambda _: "да")
+
+    assert logged_yes_no(report, "Выполнить полный TCP scan?") is True
+    report.close()
+
+    saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    assert "[OPERATOR PROMPT] Выполнить полный TCP scan?" in saved
+    assert "[OPERATOR ANSWER] да" in saved
