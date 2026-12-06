@@ -6,9 +6,11 @@ must be tied to packet-capture or scanner evidence.
 from __future__ import annotations
 
 import ipaddress
+from pathlib import Path
 from typing import Iterable
 
 from .targets import validate_target
+from .decryption import tshark_decryption_options
 
 
 def choose_analysis_targets(
@@ -77,16 +79,14 @@ def target_scan_command(address: str) -> list[str]:
 
 
 def traffic_analysis_commands(
-    pcap: str, address: str, tls_keylog: str | None = None
+    pcap: str, address: str, tls_keylog: str | None = None,
+    wifi_credentials: tuple[str, str] | None = None,
 ) -> list[tuple[str, list[str]]]:
     """Commands that analyze all captured packets involving the selected IP."""
     display_filter = packet_display_filter(address)
-    base = ["tshark", "-n"]
-    if tls_keylog:
-        base.extend([
-            "-o", f"tls.keylog_file:{tls_keylog}",
-            "-o", "tcp.desegment_tcp_streams:TRUE",
-        ])
+    base = ["tshark", "-n", *tshark_decryption_options(
+        Path(tls_keylog) if tls_keylog else None, wifi_credentials
+    )]
     base.extend(["-r", pcap])
     fields = [
         "-T", "fields", "-E", "header=y", "-E", "separator=/t",
