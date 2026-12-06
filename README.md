@@ -34,7 +34,7 @@ Each successful run directory contains:
 
 - report.txt — concise run summary, scope, findings, coverage and cross-source conclusions.
 - traffic_capture.pcapng — original packet capture and raw evidence.
-- diagnostics.log — verbose tool stdout/stderr, airodump CSV/NETXML, optional per-frame explanations and local-AI interpretation.
+- diagnostics.log — verbose tool stdout/stderr, airodump CSV/NETXML and optional per-frame explanations.
 
 The terminal is the only user interface. Large tool transcripts and frame-by-frame details are intentionally kept out of the concise report. SQLite stores parsed metadata for every indexed frame under the session run_tag; the PCAPNG remains the source of truth for packet payload evidence.
 
