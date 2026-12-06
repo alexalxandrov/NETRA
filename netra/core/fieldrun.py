@@ -30,7 +30,7 @@ from .device_analysis import (
     summarize_device_findings,
 )
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 MAX_SCOPE_ADDRESSES = 4096
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
     "tshark": ("tshark",), "wireshark-common": ("dumpcap", "capinfos"),
@@ -1276,24 +1276,27 @@ def write_summary(
     report: Report, interface: str, scopes: list[str], hosts: list[str],
     records: list[dict[str, Any]], pcap: Path,
 ) -> None:
-    report.section("FINAL SUMMARY")
+    report.section("ИТОГОВАЯ ОЦЕНКА")
     report.write(f"NETRA {VERSION}")
-    report.write(f"Interface: {interface}")
-    report.write("Operator-selected scope(s): " + (", ".join(scopes) if scopes else "none"))
-    report.write(f"Hosts discovered: {len(hosts)}")
-    report.write(f"Hosts with fast TCP results: {len(records)}")
+    report.write(f"Интерфейс: {interface}")
+    report.write("Обнаруженные локальные подсети: " + (", ".join(scopes) if scopes else "не обнаружены"))
+    report.write(f"Обнаружено активных узлов: {len(hosts)}")
+    report.write(f"Узлов с результатами TCP-инвентаризации: {len(records)}")
     total = sum(
         service["state"] == "open"
         for host in records for service in host["services"]
     )
-    report.write(f"Open TCP observations in fast profile: {total}")
+    report.write(f"Наблюдений открытых служб: {total}")
+    report.write("Устройства:")
     for host in hosts:
-        report.write(f"HOST {host}")
-    report.write(f"PCAPNG bytes: {pcap.stat().st_size if pcap.exists() else 0}")
-    report.write("Result files: report.txt and traffic_capture.pcapng only.")
-    report.write("Exposure hints are leads for review, not confirmed vulnerabilities.")
-    report.write("No exploits, payloads, credential attacks, brute force, deauth, injection or DoS were run.")
-    report.write("Finished: " + dt.datetime.now().astimezone().isoformat())
+        report.write(f"  {host}")
+    report.write(f"Размер исходного PCAPNG: {pcap.stat().st_size if pcap.exists() else 0} байт")
+    report.write("Файлы сессии: report.txt и traffic_capture.pcapng.")
+    report.write("SQLite хранит метаданные пакетов, инвентарь, службы, сессии и доказательные находки отдельно от каталога сессии.")
+    report.write("Признаки экспозиции и эвристики требуют проверки; сами по себе они не подтверждают CVE или компрометацию.")
+    report.write("Не запускались exploit-модули, payload, подбор паролей, brute force, deauth, инъекции или DoS.")
+    report.write("Проверка ограничена видимостью выбранного интерфейса, длительностью/полнотой захвата и доступностью служб.")
+    report.write("Завершено: " + dt.datetime.now().astimezone().isoformat())
 
 
 
