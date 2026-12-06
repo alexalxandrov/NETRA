@@ -387,7 +387,7 @@ class Store:
             return db.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
 
     def _clear_table(self, table: str) -> int:
-        allowed = {"events", "devices", "packets", "sessions", "services", "scan_runs", "networks"}
+        allowed = {"events", "devices", "packets", "sessions", "services", "scan_runs", "networks", "findings", "assessments"}
         if table not in allowed:
             raise ValueError("Unsupported NETRA table")
         with self.connect() as db:
@@ -417,7 +417,7 @@ class Store:
 
     def clear_all(self) -> dict[str, int]:
         """Delete all NETRA database records atomically."""
-        tables = ("events", "devices", "packets", "sessions", "services", "scan_runs", "networks")
+        tables = ("events", "devices", "packets", "sessions", "services", "scan_runs", "networks", "findings", "assessments")
         counts = {}
         with self.connect() as db:
             for table in tables:
