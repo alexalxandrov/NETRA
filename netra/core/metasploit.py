@@ -5,16 +5,31 @@ from collections.abc import Iterable
 
 
 SERVICE_MODULES = {
-    "http": ("auxiliary/scanner/http/http_version", "auxiliary/scanner/http/http_header"),
+    "http": (
+        "auxiliary/scanner/http/http_version",
+        "auxiliary/scanner/http/http_header",
+        "auxiliary/scanner/http/http_options",
+        "auxiliary/scanner/http/title",
+        "auxiliary/scanner/http/robots_txt",
+    ),
     "https": ("auxiliary/scanner/ssl/ssl_version", "auxiliary/scanner/http/http_version"),
     "ssh": ("auxiliary/scanner/ssh/ssh_version",),
-    "smb": ("auxiliary/scanner/smb/smb_version",),
+    "smb": (
+        "auxiliary/scanner/smb/smb_version",
+        "auxiliary/scanner/smb/smb_enumshares",
+    ),
     "ftp": ("auxiliary/scanner/ftp/ftp_version",),
     "smtp": ("auxiliary/scanner/smtp/smtp_version",),
     "telnet": ("auxiliary/scanner/telnet/telnet_version",),
     "mysql": ("auxiliary/scanner/mysql/mysql_version",),
     "postgresql": ("auxiliary/scanner/postgres/postgres_version",),
     "rdp": ("auxiliary/scanner/rdp/rdp_scanner",),
+    "mssql": ("auxiliary/scanner/mssql/mssql_ping",),
+    "snmp": ("auxiliary/scanner/snmp/snmp_enum",),
+    "vnc": ("auxiliary/scanner/vnc/vnc_none_auth",),
+    "redis": ("auxiliary/scanner/redis/redis_server",),
+    "ldap": ("auxiliary/scanner/ldap/ldap_server_info",),
+    "nfs": ("auxiliary/scanner/nfs/nfsmount",),
 }
 
 HTTP_PORTS = {80, 8000, 8008, 8080, 8081, 8888, 3000}
