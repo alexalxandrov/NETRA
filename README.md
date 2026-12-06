@@ -48,7 +48,7 @@ After fast discovery and top-100 TCP inventory, NETRA displays a numbered asset 
 
 Every selected host receives a full TCP port inventory 1–65535 and OS fingerprinting when privileges allow. The operator then chooses full UDP 1–65535 or UDP top-100 for the selected set. Nmap XML is parsed into Russian summaries of open, closed, filtered and open|filtered states, including compressed `extraports` ranges. The report records the operator's selection, exact commands, progress, stderr, exit codes and durations. Per-device traffic analysis applies a Wireshark display filter to both traffic directions.
 
-If `NONE` is selected, the optional all-host full TCP and UDP sweeps remain available as separate explicit decisions.
+If `NONE` is selected, all extended TCP/UDP sweeps are skipped; no fallback all-host sweep is started.
 
 ## Terminal intelligence console
 
