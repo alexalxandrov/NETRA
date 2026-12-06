@@ -295,10 +295,10 @@ def test_nmap_parser_and_russian_summary_include_compressed_port_states(tmp_path
     <address addr="192.168.1.21" addrtype="ipv4"/>
     <ports>
       <extraports state="closed" count="97">
-        <extrareasons reason="reset" count="97"/>
+        <extrareasons reason="reset" count="97" proto="tcp" ports="1-20,22-79,81-99"/>
       </extraports>
       <extraports state="filtered" count="2">
-        <extrareasons reason="no-response" count="2"/>
+        <extrareasons reason="no-response" count="2" proto="tcp" ports="100-101"/>
       </extraports>
       <port protocol="tcp" portid="22">
         <state state="open" reason="syn-ack"/>
@@ -318,6 +318,8 @@ def test_nmap_parser_and_russian_summary_include_compressed_port_states(tmp_path
     assert "TCP — закрыто: 97" in saved
     assert "TCP — фильтруется: 2" in saved
     assert "tcp/22 [открыто" in saved
+    assert "TCP PORT LIST [закрыто" in saved
+    assert "1-20,22-79,81-99" in saved
     assert "OpenSSH 10.0" in saved
 
 
