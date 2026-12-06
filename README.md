@@ -1,4 +1,4 @@
-# NETRA 0.9.2
+# NETRA 0.9.3
 
 NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-native network capture, DPI and authorized local-network assessment console for Kali Linux and Debian. Device inventory, scan coverage, traffic summaries and findings are visualized directly in the terminal; NETRA does not generate HTML or require a browser.
 
@@ -224,16 +224,19 @@ Hardware identification uses installed local vendor sources where available: Wir
 
 The dissector layer cannot decrypt WPA/WPA2/WPA3, TLS or QUIC by itself. WPA analysis needs the matching key and captured handshake; TLS needs session secrets. Unsupported or proprietary protocols remain opaque. No analyser can explain bytes that were not captured or are cryptographically inaccessible.
 
-### Optional local neural interpretation
+### Offline analysis — no Ollama, no cloud, no external AI
 
-NETRA can send normalized metadata (protocols, flows, device profiles, Wi-Fi inventory and bounded activity samples) to a local Ollama model. It does not send raw PCAP payloads or credentials to the model and has no cloud AI endpoint. The endpoint must be loopback, private LAN, link-local, .local or RFC6598 mesh space.
+NETRA does not connect to Ollama, cloud AI APIs, hosted inference, or external analysis services. All interpretation runs locally through Wireshark/TShark dissectors, protocol-specific parsers, deterministic classification rules, local vendor databases, Nmap/Metasploit results and run-scoped SQLite correlation.
 
-Example configuration:
+The analysis engine must distinguish:
+- **Observed fact** — a field decoded from a captured frame, an AP/client observation, a local OUI record, or a scanner result.
+- **Correlation** — multiple independent observations linked to the same run, MAC, BSSID, IP, hostname or service.
+- **Hypothesis** — a probable device role, protocol behaviour or security issue with explicit confidence and supporting evidence.
+- **Unknown / unavailable** — data not present in the capture, not decoded by the installed dissector, hidden by encryption, or not attributable with sufficient confidence.
 
-    export NETRA_OLLAMA_URL=http://127.0.0.1:11434
-    export NETRA_OLLAMA_MODEL=your-installed-model-tag
+No program can literally decode every byte or identify every physical device. WPA/WPA2/WPA3, TLS and QUIC payloads remain cryptographically protected unless the appropriate keys and capture context are available. A manufacturer OUI identifies an address allocation, not a specific model. Proprietary or unsupported protocols must be reported as unknown rather than guessed.
 
-The operator is asked before analysis. The model output is interpretation, not packet evidence; every claim must be checked against protocol fields, flows and scan records. A model cannot decrypt traffic or infer an exact hardware model from an OUI alone.
+The report is intentionally compact. Full packet metadata remains indexed in the local SQLite archive under the exact run_tag; original payload evidence remains in traffic_capture.pcapng; verbose subprocess output and optional per-frame explanations are stored in diagnostics.log. The terminal displays progress for capture, parsing/indexing, correlation, vendor enrichment and each external scanner stage.
 
 ### Metasploit policy
 
