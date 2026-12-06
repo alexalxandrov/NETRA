@@ -3,7 +3,7 @@ import sys
 import pytest
 
 from netra.cli import create_run_dir, main, prompt_output_root
-from netra.core.fieldrun import (Report, detect_scopes, discover_hosts, parse_nmap_xml, potential_entry_points, prompt_integer, quick_port_scan, select_scopes, select_interface, validate_scope, yes_no)
+from netra.core.fieldrun import (Report, detect_scopes, discover_hosts, parse_nmap_xml, potential_entry_points, prompt_integer, prompt_wifi_credentials, quick_port_scan, render_nmap_scan_summary, extended_scans, select_scopes, select_interface, validate_scope, yes_no)
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -267,11 +267,14 @@ def test_capture_command_mirrors_human_stdout_and_stderr(tmp_path, capsys):
 
 def test_capture_command_keeps_machine_xml_off_terminal_but_in_report(tmp_path, capsys):
     report = Report(tmp_path / "report.txt")
-    command = [
-        sys.executable, "-c",
-        "import sys; print('<nmaprun><host/></nmaprun>'); print('NMAP_PROGRESS_MARKER', file=sys.stderr)",
-        "-oX", "-",
-    ]
+    helper = tmp_path / "fake_nmap.py"
+    helper.write_text(
+        "import sys\n"
+        "print('<nmaprun><host/></nmaprun>')\n"
+        "print('NMAP_PROGRESS_MARKER', file=sys.stderr)\n",
+        encoding="utf-8",
+    )
+    command = [sys.executable, str(helper), "-oX", "-"]
 
     result, stdout, stderr = report.capture_command("Nmap XML output test", command, timeout=10)
     report.close()
@@ -284,3 +287,104 @@ def test_capture_command_keeps_machine_xml_off_terminal_but_in_report(tmp_path, 
     assert "<nmaprun>" not in terminal
     assert "NMAP_PROGRESS_MARKER" in terminal
     assert "<nmaprun>" in saved
+
+
+def test_nmap_parser_and_russian_summary_include_compressed_port_states(tmp_path):
+    xml = """<?xml version="1.0"?>
+<nmaprun>
+  <scaninfo type="syn" protocol="tcp" numservices="100"/>
+  <host>
+    <status state="up"/>
+    <address addr="192.168.1.21" addrtype="ipv4"/>
+    <ports>
+      <extraports state="closed" count="97">
+        <extrareasons reason="reset" count="97" proto="tcp" ports="1-20,22-79,81-99"/>
+      </extraports>
+      <extraports state="filtered" count="2">
+        <extrareasons reason="no-response" count="2" proto="tcp" ports="100-101"/>
+      </extraports>
+      <port protocol="tcp" portid="22">
+        <state state="open" reason="syn-ack"/>
+        <service name="ssh" product="OpenSSH" version="10.0"/>
+      </port>
+    </ports>
+  </host>
+</nmaprun>"""
+    records = parse_nmap_xml(xml)
+    assert records[0]["extra_port_states"][0]["state"] == "closed"
+    assert records[0]["extra_port_states"][0]["count"] == 97
+
+    report = Report(tmp_path / "report.txt")
+    render_nmap_scan_summary(report, "Полный TCP sweep 1–65535", records)
+    report.close()
+    saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    assert "TCP — закрыто: 97" in saved
+    assert "TCP — фильтруется: 2" in saved
+    assert "tcp/22 [открыто" in saved
+    assert "TCP PORT LIST [закрыто" in saved
+    assert "1-20,22-79,81-99" in saved
+    assert "OpenSSH 10.0" in saved
+
+
+def test_prompt_wifi_credentials_uses_existing_validator_without_import_error(monkeypatch, tmp_path):
+    report = Report(tmp_path / "report.txt")
+    answers = iter(["Lab: 5G"])
+    monkeypatch.setattr("netra.core.fieldrun.yes_no", lambda prompt: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    monkeypatch.setattr("netra.core.fieldrun.getpass.getpass", lambda prompt: "strong-passphrase")
+
+    credentials = prompt_wifi_credentials(report, monitor_mode=True)
+    report.close()
+
+    assert credentials == ("Lab: 5G", "strong-passphrase")
+    saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    assert "WPA/WPA2 key and SSID supplied" in saved
+    assert "strong-passphrase" not in saved
+
+
+def test_extended_scans_runs_full_tcp_and_udp_ranges_and_reports_both(tmp_path, monkeypatch, capsys):
+    report = Report(tmp_path / "report.txt")
+    answers = iter([True, True])
+    monkeypatch.setattr("netra.core.fieldrun.yes_no", lambda prompt: next(answers))
+    commands = []
+
+    def fake_capture(label, command, timeout=300):
+        commands.append((label, command, timeout))
+        protocol = "udp" if "-sU" in command else "tcp"
+        xml = f"""<?xml version="1.0"?>
+<nmaprun>
+  <scaninfo type="{'udp' if protocol == 'udp' else 'syn'}" protocol="{protocol}" numservices="65535"/>
+  <host>
+    <status state="up"/>
+    <address addr="192.168.1.21" addrtype="ipv4"/>
+    <ports>
+      <extraports state="closed" count="65534">
+        <extrareasons reason="reset" count="65534" proto="{protocol}" ports="1-65535"/>
+      </extraports>
+      <port protocol="{protocol}" portid="53">
+        <state state="open" reason="open"/>
+        <service name="domain"/>
+      </port>
+    </ports>
+  </host>
+</nmaprun>"""
+        return 0, xml, ""
+
+    monkeypatch.setattr(report, "capture_command", fake_capture)
+    records = extended_scans(report, ["192.168.1.21"])
+    report.close()
+
+    assert len(commands) == 2
+    assert "-p-" in commands[0][1]
+    assert "-sU" not in commands[0][1]
+    assert "-p-" in commands[1][1]
+    assert "-sU" in commands[1][1]
+    assert len(records) == 2
+    saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    terminal = capsys.readouterr().out
+    assert "TCP — закрыто: 65534" in saved
+    assert "UDP — закрыто: 65534" in saved
+    assert "TCP PORT LIST" in saved
+    assert "UDP PORT LIST" in saved
+    assert "Полный TCP sweep 1–65535" in terminal
+    assert "Полный UDP sweep 1–65535" in terminal
