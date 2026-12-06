@@ -367,6 +367,7 @@ class Store:
                 if previous is None:
                     findings.append({
                         "category": "inventory",
+                        "subject": address,
                         "severity": "medium",
                         "title": "Новая открытая сетевая служба",
                         "confidence": "Высокая: служба не была записана в предыдущей инвентаризации",
@@ -384,6 +385,7 @@ class Store:
                 if changed:
                     findings.append({
                         "category": "inventory",
+                        "subject": address,
                         "severity": "info",
                         "title": "Изменился fingerprint сетевой службы",
                         "confidence": "Высокая: результат сканирования отличается от сохранённой записи",
