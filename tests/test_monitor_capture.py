@@ -66,7 +66,9 @@ def test_monitor_capture_passes_exact_duration_and_stores_ap_inventory(tmp_path,
     assert pcap.exists()
     assert report.wifi_networks[0]["ssid"] == "CafeOpen"
     assert report.wifi_networks[0]["is_open"] is True
-    assert any(label == "Stop monitor mode" for label, *_ in report.calls)
+    labels = [label for label, *_ in report.calls]
+    assert "Stop monitor mode" in labels
+    assert labels.index("Stop monitor mode") < labels.index("Convert 802.11 capture to final PCAPNG")
 
 
 def test_open_ap_association_requires_permission_and_uses_selected_bssid(monkeypatch):
@@ -130,14 +132,14 @@ def test_disconnected_wifi_adapter_without_ipv4_is_still_selectable(monkeypatch,
             if label == "List Linux network interfaces":
                 return 0, '[{"ifname":"wlan1","operstate":"DOWN"},{"ifname":"eth0","operstate":"UP"}]', ""
             if label == "List TShark capture devices":
-                return 0, "1. wlan1\\n2. eth0\\n", ""
+                return 0, "1. eth0" + chr(10), ""
             raise AssertionError(label)
 
     def probe(command, timeout=10):
         if command == ["ip", "-j", "-4", "addr", "show"]:
             return 0, "[]"
         if command == ["iw", "dev"]:
-            return 0, "phy#0\\n\\tInterface wlan1\\n\\t\\ttype managed\\n"
+            return 0, "phy#0" + chr(10) + "\tInterface wlan1" + chr(10) + "\t\ttype managed" + chr(10)
         if command == ["ip", "-j", "route", "show", "default"]:
             return 0, "[]"
         raise AssertionError(command)
@@ -156,9 +158,11 @@ def test_disconnected_wifi_adapter_without_ipv4_is_still_selectable(monkeypatch,
 def test_ap_names_cannot_inject_terminal_escape_sequences(capsys):
     from netra.core.wifi import parse_airodump_csv, select_captured_network
 
-    raw = """BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key
-AA:BB:CC:DD:EE:03,2026-12-06 10:00:00,2026-12-06 10:01:00,1,54,OPN,,, -40,10,0,0.0.0.0,8,Bad\\x1b[31mSSID,
-"""
+    raw = (
+        "BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key\n"
+        "AA:BB:CC:DD:EE:03,2026-12-06 10:00:00,2026-12-06 10:01:00,1,54,OPN,,, -40,10,0,0.0.0.0,8,"
+        + "Bad" + chr(27) + "[31mSSID,\n"
+    )
     networks = parse_airodump_csv(raw)
     select_captured_network(networks, ask_input=lambda _prompt: "1")
     output = capsys.readouterr().out
