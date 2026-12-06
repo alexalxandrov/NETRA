@@ -267,11 +267,14 @@ def test_capture_command_mirrors_human_stdout_and_stderr(tmp_path, capsys):
 
 def test_capture_command_keeps_machine_xml_off_terminal_but_in_report(tmp_path, capsys):
     report = Report(tmp_path / "report.txt")
-    command = [
-        sys.executable, "-c",
-        "import sys; print('<nmaprun><host/></nmaprun>'); print('NMAP_PROGRESS_MARKER', file=sys.stderr)",
-        "-oX", "-",
-    ]
+    helper = tmp_path / "fake_nmap.py"
+    helper.write_text(
+        "import sys\\n"
+        "print('<nmaprun><host/></nmaprun>')\\n"
+        "print('NMAP_PROGRESS_MARKER', file=sys.stderr)\\n",
+        encoding="utf-8",
+    )
+    command = [sys.executable, str(helper), "-oX", "-"]
 
     result, stdout, stderr = report.capture_command("Nmap XML output test", command, timeout=10)
     report.close()
