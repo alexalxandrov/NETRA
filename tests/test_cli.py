@@ -269,9 +269,9 @@ def test_capture_command_keeps_machine_xml_off_terminal_but_in_report(tmp_path, 
     report = Report(tmp_path / "report.txt")
     helper = tmp_path / "fake_nmap.py"
     helper.write_text(
-        "import sys\\n"
-        "print('<nmaprun><host/></nmaprun>')\\n"
-        "print('NMAP_PROGRESS_MARKER', file=sys.stderr)\\n",
+        "import sys\n"
+        "print('<nmaprun><host/></nmaprun>')\n"
+        "print('NMAP_PROGRESS_MARKER', file=sys.stderr)\n",
         encoding="utf-8",
     )
     command = [sys.executable, str(helper), "-oX", "-"]
