@@ -805,12 +805,19 @@ def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
         return []
     records = []
     for host in root.findall("host"):
-        address = next(
-            (item.get("addr", "") for item in host.findall("address")
-             if item.get("addrtype") in {"ipv4", "ipv6"}), ""
+        address_element = next(
+            (item for item in host.findall("address")
+             if item.get("addrtype") in {"ipv4", "ipv6"}), None
         )
+        address = address_element.get("addr", "") if address_element is not None else ""
         if not address:
             continue
+        mac_element = next(
+            (item for item in host.findall("address") if item.get("addrtype") == "mac"),
+            None,
+        )
+        hostname_element = host.find("./hostnames/hostname")
+        os_element = host.find("./os/osmatch")
         services = []
         for port in host.findall("./ports/port"):
             state, service = port.find("state"), port.find("service")
@@ -822,8 +829,16 @@ def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
                 "product": service.get("product", "") if service is not None else "",
                 "version": service.get("version", "") if service is not None else "",
                 "extrainfo": service.get("extrainfo", "") if service is not None else "",
+                "tunnel": service.get("tunnel", "") if service is not None else "",
             })
-        records.append({"address": address, "services": services})
+        records.append({
+            "address": address,
+            "mac": mac_element.get("addr", "") if mac_element is not None else "",
+            "vendor": mac_element.get("vendor", "") if mac_element is not None else "",
+            "hostname": hostname_element.get("name", "") if hostname_element is not None else "",
+            "os_guess": os_element.get("name", "") if os_element is not None else "",
+            "services": services,
+        })
     return records
 
 
