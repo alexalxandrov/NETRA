@@ -32,8 +32,17 @@ class OUIResolver:
         self._load()
 
     def _add(self, prefix: str, vendor: str):
-        compact = re.sub(r"[^0-9a-f]", "", prefix.lower())
-        if len(compact) < 6 or len(compact) > 12 or len(compact) % 2:
+        raw_prefix, _, bit_text = prefix.partition("/")
+        compact = re.sub(r"[^0-9a-f]", "", raw_prefix.lower())
+        if bit_text:
+            try:
+                bits = int(bit_text)
+            except ValueError:
+                return
+            if bits < 24 or bits > 48:
+                return
+            compact = compact[: (bits + 3) // 4]
+        if len(compact) < 6 or len(compact) > 12:
             return
         if not vendor.strip():
             return

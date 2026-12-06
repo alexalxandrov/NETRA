@@ -89,6 +89,7 @@ def index_capture(
     activity_samples: list[dict] = []
     mac_counts: Counter[str] = Counter()
     wifi_observations: dict[str, dict] = {}
+    hardware_facts: dict[str, set[str]] = {}
 
     with tempfile.TemporaryFile(mode="w+b") as stderr_file:
         try:
@@ -121,6 +122,7 @@ def index_capture(
                     continue
                 row["category"] = classify_packet(row)
                 activity = summarize_packet_activity(row)
+                row["activity"] = activity or ""
                 if activity:
                     activity_counts[activity] += 1
                     if len(activity_samples) < 300:
@@ -146,6 +148,19 @@ def index_capture(
                     ap["captured_frames"] += 1
                     if not ap.get("ssid") and row.get("wlan_ssid"):
                         ap["ssid"] = row["wlan_ssid"]
+                actor = str(row.get("src_mac") or row.get("src") or "")
+                fact_fields = (
+                    "dhcp_hostnames", "dhcp_vendor_classes", "dhcp_domains",
+                    "lldp_system_names", "lldp_system_descriptions",
+                    "cdp_device_ids", "cdp_platforms", "cdp_software_versions",
+                    "ssdp_servers", "http_servers", "snmp_names", "snmp_oids",
+                    "snmp_strings", "mqtt_client_ids", "ssh_versions", "tls_names",
+                )
+                facts = hardware_facts.setdefault(actor, set()) if actor else set()
+                for fact_name in fact_fields:
+                    for fact_value in row.get(fact_name, []) or []:
+                        if fact_value:
+                            facts.add(f"{fact_name}={str(fact_value)[:160]}")
                 accumulator.add(row)
                 batch.append(row)
                 if getattr(report, "packet_detail", False):
@@ -234,6 +249,10 @@ def index_capture(
     summary = accumulator.summary()
     summary["application_activities"] = activity_counts.most_common(20)
     summary["activity_samples"] = activity_samples
+    summary["hardware_observations"] = [
+        {"entity": entity, "facts": sorted(facts)[:40]}
+        for entity, facts in hardware_facts.items() if facts
+    ][:2000]
     summary["mac_observations"] = [
         {"mac": mac, "frames": count} for mac, count in mac_counts.most_common(2000)
     ]

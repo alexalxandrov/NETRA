@@ -54,7 +54,11 @@ class Store:
                 run_tag TEXT NOT NULL DEFAULT '',
                 src_mac TEXT NOT NULL DEFAULT '',
                 dst_mac TEXT NOT NULL DEFAULT '',
-                wlan_bssid TEXT NOT NULL DEFAULT ''
+                wlan_bssid TEXT NOT NULL DEFAULT '',
+                protocol_stack TEXT NOT NULL DEFAULT '',
+                activity TEXT NOT NULL DEFAULT '',
+                decoded_fields TEXT NOT NULL DEFAULT '{}',
+                wlan_ssid TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL,
@@ -74,7 +78,8 @@ class Store:
                 id INTEGER PRIMARY KEY, target TEXT NOT NULL, kind TEXT NOT NULL,
                 started_at TEXT NOT NULL, completed_at TEXT NOT NULL,
                 exit_code INTEGER NOT NULL, hosts_up INTEGER NOT NULL DEFAULT 0,
-                services_found INTEGER NOT NULL DEFAULT 0
+                services_found INTEGER NOT NULL DEFAULT 0,
+                run_tag TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS networks (
                 id INTEGER PRIMARY KEY, bssid TEXT NOT NULL UNIQUE, ssid TEXT,
@@ -138,9 +143,17 @@ class Store:
                 ("dns_names", "TEXT NOT NULL DEFAULT '[]'"),
                 ("tls_names", "TEXT NOT NULL DEFAULT '[]'"),
                 ("category", "TEXT NOT NULL DEFAULT ''"),
+                ("protocol_stack", "TEXT NOT NULL DEFAULT ''"),
+                ("activity", "TEXT NOT NULL DEFAULT ''"),
+                ("decoded_fields", "TEXT NOT NULL DEFAULT '{}'"),
+                ("wlan_ssid", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column not in packet_columns:
                     db.execute(f"ALTER TABLE packets ADD COLUMN {column} {declaration}")
+            scan_columns = {row["name"] for row in db.execute("PRAGMA table_info(scan_runs)")}
+            if "run_tag" not in scan_columns:
+                db.execute("ALTER TABLE scan_runs ADD COLUMN run_tag TEXT NOT NULL DEFAULT ''")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_scan_runs_run_tag ON scan_runs(run_tag)")
             network_columns = {row["name"] for row in db.execute("PRAGMA table_info(networks)")}
             for column, declaration in (
                 ("vendor", "TEXT NOT NULL DEFAULT ''"),
@@ -227,13 +240,28 @@ class Store:
             sp = row.get("src_port") if row.get("src_port") is not None else -1
             dp = row.get("dst_port") if row.get("dst_port") is not None else -1
             import json
-            packets.append((stamp, row.get("number"), src, dst, protocol, length,
-                            row.get("info", ""), row.get("source_file", ""), sp, dp,
-                            json.dumps(row.get("dns_names", []), ensure_ascii=False),
-                            json.dumps(row.get("tls_names", []), ensure_ascii=False),
-                            row.get("category", ""), run_tag,
-                            row.get("src_mac", ""), row.get("dst_mac", ""),
-                            row.get("wlan_bssid", "")))
+            decoded = {}
+            sensitive_markers = ("password", "passwd", "cookie", "authorization", "credential", "secret", "token")
+            for field_name, field_value in (row.get("decoded_fields") or {}).items():
+                if field_value in (None, "") or any(marker in str(field_name).lower() for marker in sensitive_markers):
+                    continue
+                safe_value = str(field_value)
+                if field_name == "http.request.uri":
+                    safe_value = safe_value.split("?", 1)[0]
+                decoded[str(field_name)] = safe_value[:1000]
+            import re
+            safe_info = re.sub(r"([?&][^=\s&]+)=([^&\s]+)", r"\1=[REDACTED]", str(row.get("info") or ""))
+            packets.append((
+                stamp, row.get("number"), src, dst, protocol, length,
+                safe_info[:1000], row.get("source_file", ""), sp, dp,
+                json.dumps(row.get("dns_names", []), ensure_ascii=False),
+                json.dumps(row.get("tls_names", []), ensure_ascii=False),
+                row.get("category", ""), run_tag,
+                row.get("src_mac", ""), row.get("dst_mac", ""),
+                row.get("wlan_bssid", ""), row.get("protocol_stack", ""),
+                row.get("activity", ""), json.dumps(decoded, ensure_ascii=False),
+                row.get("wlan_ssid", ""),
+            ))
             for address in (src, dst):
                 if not address:
                     continue
@@ -255,8 +283,9 @@ class Store:
         with self.connect() as db:
             db.executemany("""INSERT INTO packets
                 (ts,number,src,dst,protocol,length,info,source_file,src_port,dst_port,
-                 dns_names,tls_names,category,run_tag,src_mac,dst_mac,wlan_bssid)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", packets)
+                 dns_names,tls_names,category,run_tag,src_mac,dst_mac,wlan_bssid,
+                 protocol_stack,activity,decoded_fields,wlan_ssid)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", packets)
             db.executemany("""INSERT INTO devices(address,mac,first_seen,last_seen,source)
                 VALUES(?,?,?,?, 'passive') ON CONFLICT(address) DO UPDATE SET
                 mac=CASE WHEN excluded.mac='' THEN devices.mac ELSE excluded.mac END,
@@ -456,14 +485,14 @@ class Store:
         return findings
 
     def record_nmap_results(self, target: str, kind: str, hosts: list[dict],
-                            exit_code: int, started_at: str):
+                            exit_code: int, started_at: str, run_tag: str = ""):
         completed = datetime.now(timezone.utc).isoformat()
         service_count = sum(len(host.get("services", [])) for host in hosts)
         with self.connect() as db:
             db.execute("""INSERT INTO scan_runs
-                (target,kind,started_at,completed_at,exit_code,hosts_up,services_found)
-                VALUES(?,?,?,?,?,?,?)""",
-                (target, kind, started_at, completed, exit_code, len(hosts), service_count))
+                (target,kind,started_at,completed_at,exit_code,hosts_up,services_found,run_tag)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (target, kind, started_at, completed, exit_code, len(hosts), service_count, run_tag))
             for host in hosts:
                 address = host["address"]
                 db.execute("""INSERT INTO devices
@@ -505,6 +534,17 @@ class Store:
     def scan_runs(self, limit: int = 100):
         with self.connect() as db:
             return db.execute("SELECT * FROM scan_runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    def scan_runs_for_run(self, run_tag: str):
+        with self.connect() as db:
+            return db.execute("SELECT * FROM scan_runs WHERE run_tag=? ORDER BY id", (run_tag,)).fetchall()
+
+    def packets_for_run(self, run_tag: str, limit: int = 100000):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT * FROM packets WHERE run_tag=? ORDER BY id LIMIT ?",
+                (run_tag, limit),
+            ).fetchall()
 
     def observe_networks(self, rows: list[dict]):
         if not rows:
