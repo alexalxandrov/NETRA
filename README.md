@@ -1,4 +1,4 @@
-# NETRA 0.9.3
+# NETRA 0.9.4
 
 NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-native network capture, DPI and authorized local-network assessment console for Kali Linux and Debian. Device inventory, scan coverage, traffic summaries and findings are visualized directly in the terminal; NETRA does not generate HTML or require a browser.
 
@@ -214,7 +214,7 @@ TShark's generic `data` classification is reported separately as `unclassified_p
 - A failed apt-get update now stops package installation instead of attempting to install against stale indexes.
 
 
-## 0.9.3 deep evidence analysis
+## 0.9.4 deep evidence analysis
 
 NETRA correlates the PCAPNG capture, Wi-Fi AP inventory, per-run MAC observations, local OUI vendor results and active Nmap inventory under one unique run_tag. The same ID is stored with packet rows, AP/MAC observations, scan-run records, assessments and findings, so one session can be distinguished from older captures and scans.
 
@@ -226,7 +226,7 @@ The dissector layer cannot decrypt WPA/WPA2/WPA3, TLS or QUIC by itself. WPA ana
 
 ### Offline analysis — no Ollama, no cloud, no external AI
 
-NETRA does not connect to Ollama, cloud AI APIs, hosted inference, or external analysis services. This 0.9.3 build does not invoke a neural model; interpretation runs locally through Wireshark/TShark dissectors, protocol-specific parsers, deterministic classification rules, local vendor databases, Nmap/Metasploit results and run-scoped SQLite correlation.
+NETRA does not connect to Ollama, cloud AI APIs, hosted inference, or external analysis services. This 0.9.4 build does not invoke a neural model; interpretation runs locally through Wireshark/TShark dissectors, protocol-specific parsers, deterministic classification rules, local vendor databases, Nmap/Metasploit results and run-scoped SQLite correlation.
 
 The analysis engine must distinguish:
 - **Observed fact** — a field decoded from a captured frame, an AP/client observation, a local OUI record, or a scanner result.
@@ -247,3 +247,14 @@ Metasploit includes allowlisted auxiliary/scanner modules for HTTP/HTTPS, SSH, S
 Subprocess stages display elapsed-time/output progress; PCAP indexing displays a frame counter and percentage when capinfos provides a total. report.txt avoids embedding large Nmap XML, tool transcripts and per-frame dumps. Those are retained in diagnostics.log where applicable.
 
 The repository ignores local REPORTS directories, PCAP/PCAPNG, SQLite and diagnostics artifacts. Do not commit real network captures or generated reports.
+
+
+## 0.9.4 evidence-scored device fingerprinting
+
+The offline expert engine now interprets open services and protocol/device facts with a local rule knowledge base. It covers common infrastructure, Windows/Unix hosts, printers, video devices, NAS/file storage, databases, web services, VoIP, IoT/OT and virtualization platforms. Service explanations include purpose and operational context.
+
+Each device-role hypothesis lists its supporting evidence families (for example DHCP vendor class, LLDP/CDP, SNMP, hostname, OS fingerprint, or open service set). Confidence is categorical and conservative. The internal rule score is an ordering aid, **not a probability**. Competing hypotheses remain visible rather than being forced into one exact model.
+
+A MAC OUI vendor is never used alone to assert a device type or model. A port number is not a vulnerability finding. Service interpretation distinguishes what was observed from context that should be reviewed by the operator. Unsupported service identities remain unknown.
+
+All interpretation is deterministic and local. No neural model, Ollama, cloud AI or external inference service is used.

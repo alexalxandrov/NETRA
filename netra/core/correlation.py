@@ -4,27 +4,12 @@ from __future__ import annotations
 import re
 
 from .vendor import OUIResolver, normalize_mac
+from .fingerprint import analyze_device_profile
 
 
 def _safe(value, limit=180):
     text = str(value or "").replace("\r", " ").replace("\n", " ")
     return "".join(char if char.isprintable() else " " for char in text)[:limit]
-
-
-def _device_kind(services: list[dict], names: list[str]) -> tuple[str, str]:
-    ports = {int(item.get("port") or 0) for item in services}
-    names_text = " ".join(str(item).lower() for item in names)
-    if ports & {9100, 515, 631}:
-        return "вероятно принтер", "средняя: обнаружены службы печати"
-    if ports & {554, 8554, 37777, 8000} and any(x in names_text for x in ("rtsp", "camera", "hikvision", "dahua")):
-        return "вероятно камера / видеорегистратор", "средняя: службы потокового видео или видеовендор"
-    if ports & {445, 139}:
-        return "файловая служба / Windows-совместимое устройство", "средняя: SMB-порты открыты"
-    if ports & {22}:
-        return "узел с SSH-службой", "низкая: по одной службе нельзя подтвердить ОС или роль"
-    if ports & {53, 67, 68, 80, 443, 1900}:
-        return "сетевое или встроенное устройство — кандидат", "низкая: набор служб типичен, но не уникален"
-    return "тип не установлен", "недостаточно независимых признаков"
 
 
 def correlate_evidence(
@@ -123,10 +108,7 @@ def correlate_evidence(
 
     # Add devices even when no scan IP exists. OUI alone is vendor evidence, not a model ID.
     for p in profiles.values():
-        services = p["services"]
-        p["type_guess"], p["type_confidence"] = _device_kind(
-            services, list(p["hostnames"]) + list(p["os"]) + list(p["hardware_facts"])
-        )
+        p.update(analyze_device_profile(p))
         if p["hardware_facts"]:
             p["evidence"].add("Обнаружены аппаратные/сетевые протокольные атрибуты")
         p["roles"] = sorted(p["roles"])
@@ -190,12 +172,23 @@ def render_correlation_report(report, result: dict, *, terminal: bool = True) ->
         )
         lines.extend("  EVIDENCE | " + fact for fact in item["evidence"])
         lines.extend("  HARDWARE | " + fact for fact in item["hardware_facts"])
-        for service in item["services"]:
+        for classification in item.get("device_classifications", []):
+            lines.append(
+                f"  CLASSIFICATION | {classification['label']} | {classification['confidence']} | "
+                f"rule_score={classification['rule_score']} | "
+                f"sources={','.join(classification['evidence_sources'])}"
+            )
+            lines.extend("    WHY | " + reason for reason in classification["evidence"])
+        for service in item.get("service_interpretations") or item.get("services", []):
             lines.append(
                 f"  SERVICE | {service.get('protocol')}/{service.get('port')} "
                 f"{service.get('name') or ''} {service.get('product') or ''} "
                 f"{service.get('version') or ''}".strip()
             )
+            if service.get("knowledge_description"):
+                lines.append("    PURPOSE | " + service["knowledge_description"])
+                lines.append("    CONTEXT | " + service["knowledge_context"])
+                lines.append("    BASIS | " + service["knowledge_basis"])
     for item in result["unattached_hardware_observations"]:
         lines.append(f"UNATTACHED | {item['entity']}")
         lines.extend("  FACT | " + fact for fact in item["facts"])

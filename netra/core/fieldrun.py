@@ -39,7 +39,7 @@ from .vendor import OUIResolver
 from .correlation import correlate_evidence, render_correlation_report
 from .metasploit import plan_safe_auxiliaries, plan_safe_vulnerability_checks, build_resource_script
 
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
