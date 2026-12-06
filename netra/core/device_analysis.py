@@ -6,7 +6,6 @@ must be tied to packet-capture or scanner evidence.
 from __future__ import annotations
 
 import ipaddress
-import re
 from typing import Iterable
 
 from .targets import validate_target
@@ -80,9 +79,9 @@ def target_scan_command(address: str) -> list[str]:
 def traffic_analysis_commands(pcap: str, address: str) -> list[tuple[str, list[str]]]:
     """Commands that analyze all captured packets involving the selected IP."""
     display_filter = packet_display_filter(address)
-    base = ["tshark", "-n", "-r", pcap, "-Y", display_filter]
+    base = ["tshark", "-n", "-r", pcap]
     fields = [
-        "-T", "fields", "-E", "header=y", "-E", "separator=\\t",
+        "-T", "fields", "-E", "header=y", "-E", "separator=/t",
         "-E", "quote=d", "-E", "occurrence=a",
         "-e", "frame.number", "-e", "frame.time_epoch",
         "-e", "ip.src", "-e", "ip.dst", "-e", "ipv6.src", "-e", "ipv6.dst",
@@ -95,13 +94,13 @@ def traffic_analysis_commands(pcap: str, address: str) -> list[tuple[str, list[s
     ]
     return [
         ("Полный список пакетов с участием выбранного IP",
-         [*base, *fields]),
+         [*base, "-Y", display_filter, *fields]),
         ("Иерархия протоколов выбранного устройства",
-         [*base, "-q", "-z", "io,phs"]),
+         [*base, "-Y", display_filter, "-q", "-z", "io,phs"]),
         ("TCP-соединения выбранного устройства",
-         [*base, "-q", "-z", "conv,tcp"]),
+         [*base, "-Y", display_filter, "-q", "-z", "conv,tcp"]),
         ("UDP-соединения выбранного устройства",
-         [*base, "-q", "-z", "conv,udp"]),
+         [*base, "-Y", display_filter, "-q", "-z", "conv,udp"]),
         ("DNS-активность выбранного устройства",
          [*base, "-Y", f"({display_filter}) && dns",
           "-T", "fields", "-E", "separator=\\t",
