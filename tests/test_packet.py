@@ -164,6 +164,7 @@ def test_parser_extracts_application_activity_and_classifies_protected_wifi():
         "http.response.code": "200",
         "tls.handshake.extensions_alpn_str": "h2",
         "dhcp.option.hostname": "lab-client",
+        "dhcp.type": "DISCOVER",
         "ssdp.method": "M-SEARCH",
         "ssdp.st": "ssdp:all",
         "smb2.cmd": "8",
@@ -178,6 +179,7 @@ def test_parser_extracts_application_activity_and_classifies_protected_wifi():
     assert row["http_content_types"] == ["application/json"]
     assert row["tls_alpn"] == ["h2"]
     assert row["dhcp_hostnames"] == ["lab-client"]
+    assert row["dhcp_message_types"] == ["DISCOVER"]
     assert row["ssdp_methods"] == ["M-SEARCH"]
     assert row["smb2_commands"] == ["8"]
     assert row["sip_methods"] == ["INVITE"]
