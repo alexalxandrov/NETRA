@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import codecs
 import datetime as dt
+import getpass
 import ipaddress
 import json
 import os
@@ -750,19 +751,18 @@ def restore_wifi(
 
 
 def analyze_capture(
-    report: Report, pcap: Path, tls_keylog: Path | None = None
+    report: Report, pcap: Path, tls_keylog: Path | None = None,
+    wifi_credentials: tuple[str, str] | None = None,
 ) -> dict[str, int]:
     report.section("PHASE 2 — OFFLINE DPI AND PCAPNG ANALYSIS")
     results: dict[str, int] = {}
-    tshark_base = ["tshark", "-n"]
+    tshark_base = ["tshark", "-n", *tshark_decryption_options(tls_keylog, wifi_credentials)]
     if tls_keylog is not None:
-        tshark_base.extend([
-            "-o", f"tls.keylog_file:{tls_keylog}",
-            "-o", "tcp.desegment_tcp_streams:TRUE",
-        ])
         report.write("TLS session-key decryption enabled for offline dissection.")
-    else:
-        report.write("No TLS session keys supplied; encrypted payloads remain opaque.")
+    if wifi_credentials is not None:
+        report.write("WPA/WPA2 decryption attempted with operator-supplied credentials.")
+    if tls_keylog is None and wifi_credentials is None:
+        report.write("No decryption keys supplied; encrypted payloads remain opaque.")
     jobs = [
         ("Protocol hierarchy", ["-q", "-z", "io,phs"]),
         ("TCP conversations", ["-q", "-z", "conv,tcp"]),
@@ -1241,6 +1241,35 @@ def prompt_tls_keylog(report: Report) -> Path | None:
         print("Файл не найден, не является обычным файлом или недоступен для чтения.")
 
 
+def prompt_wifi_credentials(
+    report: Report, monitor_mode: bool
+) -> tuple[str, str] | None:
+    """Request a WPA/WPA2 personal key only for explicit monitor-mode analysis."""
+    if not monitor_mode:
+        report.write("Wi-Fi passphrase decryption skipped: monitor mode was not selected.")
+        return None
+    report.section("OPTIONAL WPA/WPA2 DECRYPTION")
+    if not yes_no("Есть пароль своей WPA/WPA2 Personal сети для попытки дешифрования кадров?"):
+        report.write("No Wi-Fi decryption key supplied.")
+        return None
+    from .decryption import wifi_wpa_options
+    while True:
+        ssid = input("SSID своей Wi-Fi сети: ").strip()
+        passphrase = getpass.getpass("WPA/WPA2 passphrase (ввод скрыт): ")
+        try:
+            wifi_wpa_options(ssid, passphrase)
+            report.write(
+                "WPA/WPA2 key and SSID supplied by operator. Secret is not written to report or SQLite."
+            )
+            report.write(
+                "Decryption requires a captured four-way handshake and applicable data frames; "
+                "no forced reconnect or deauthentication is performed."
+            )
+            return ssid, passphrase
+        except ValueError as exc:
+            print(f"Некорректные данные: {exc}")
+
+
 def merge_service_records(*record_sets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     for records in record_sets:
@@ -1338,6 +1367,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
     detected_scopes = detect_scopes(report, interface)
     scopes = select_scopes(report, detected_scopes)
     tls_keylog = prompt_tls_keylog(report)
+    wifi_credentials = prompt_wifi_credentials(report, monitor)
 
     report.write("SESSION CONFIGURATION")
     report.write(f"Интерфейс: {interface}")
@@ -1377,12 +1407,12 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         return 3
 
     report.write(f"Capture stopped; exit={capture_rc}; PCAPNG size={pcap.stat().st_size} bytes.")
-    analyze_capture(report, pcap, tls_keylog=tls_keylog)
+    analyze_capture(report, pcap, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
 
     packet_summary: dict[str, Any] = {}
     if store is not None:
         try:
-            index_rc, packet_summary = index_capture(pcap, store, report, tls_keylog=tls_keylog)
+            index_rc, packet_summary = index_capture(pcap, store, report, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
             report.write(f"Полная индексация PCAPNG завершена, код TShark: {index_rc}.")
             if index_rc == 0:
                 traffic_findings = findings_from_packet_summary(packet_summary)
@@ -1470,7 +1500,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             if analyze_related:
                 for address in device_targets:
                     report.section(f"TRAFFIC ASSOCIATED WITH {address}")
-                    for label, command in traffic_analysis_commands(str(pcap), address, tls_keylog=tls_keylog):
+                    for label, command in traffic_analysis_commands(str(pcap), address, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials):
                         report.stream_command(label, command, timeout=3600)
             else:
                 report.write("Per-device packet dissection declined; global capture index remains available.")
