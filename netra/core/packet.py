@@ -9,6 +9,7 @@ FIELDS = [
     "ipv6.src", "ipv6.dst", "frame.protocols", "frame.len", "_ws.col.info",
     "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport",
     "arp.src.proto_ipv4", "arp.src.hw_mac", "arp.dst.proto_ipv4", "arp.dst.hw_mac",
+    "dns.qry.name", "tls.handshake.extensions_server_name",
 ]
 BASE_FIELD_COUNT = 15
 
@@ -73,6 +74,8 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
          protocols, length, info, tcp_sp, tcp_dp, udp_sp, udp_dp) = values[:15]
         arp_values = (values[15:19] + ["", "", "", ""])[:4]
         arp_src_ip, arp_src_mac, arp_dst_ip, arp_dst_mac = arp_values
+        dns_names = [item for item in (values[19].split(",") if len(values) > 19 else []) if item]
+        tls_names = [item for item in (values[20].split(",") if len(values) > 20 else []) if item]
         try:
             stamp = datetime.fromtimestamp(float(stamp), timezone.utc).isoformat(timespec="microseconds")
         except (ValueError, OverflowError, OSError):
@@ -93,6 +96,8 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
             "arp_src_ip": arp_src_ip, "arp_src_mac": arp_src_mac,
             "arp_dst_ip": arp_dst_ip, "arp_dst_mac": arp_dst_mac,
             "protocol_stack": protocols,
+            "dns_names": dns_names,
+            "tls_names": tls_names,
             "src_port": int(src_port) if src_port.isdigit() else None,
             "dst_port": int(dst_port) if dst_port.isdigit() else None,
         }
