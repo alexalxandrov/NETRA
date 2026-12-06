@@ -402,7 +402,7 @@ def test_stream_command_can_suppress_large_output_from_terminal_but_keep_report(
     terminal = capsys.readouterr().out
     saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
     assert result == 0
-    assert "\\nLARGE_VERBOSE_OUTPUT_MARKER\\n" not in terminal
+    assert terminal.count("LARGE_VERBOSE_OUTPUT_MARKER") == 1  # only the echoed command, not child output
     assert "LARGE_VERBOSE_OUTPUT_MARKER" in saved
     assert "дублирование в терминал отключено" in terminal
 
