@@ -1441,7 +1441,7 @@ def persist_scan_results(
     try:
         deltas = store.compare_inventory(normalized)
         for finding in deltas:
-            subject = str(finding.get("evidence", "")).split(":", 1)[0]
+            subject = str(finding.get("subject") or finding.get("evidence", "").split(":", 1)[0])
             store.record_finding(run_tag, subject, finding)
             report.write(
                 f"[BASELINE/{finding['severity'].upper()}] {finding['title']}: "
