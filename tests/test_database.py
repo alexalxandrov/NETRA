@@ -127,3 +127,36 @@ def test_persists_dns_tls_packet_metadata_and_finding(tmp_path):
     assert store.findings("run-1")[0]["evidence"] == "tcp/23 open"
     store.finish_assessment("run-1", "completed")
     assert store.assessments()[0]["status"] == "completed"
+
+
+def test_compares_scan_results_with_persistent_inventory_baseline(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    current = [{
+        "address": "192.0.2.10",
+        "hostname": "new-host",
+        "mac": "aa:bb:cc:dd:ee:ff",
+        "services": [
+            {"protocol": "tcp", "port": 23, "state": "open",
+             "name": "telnet", "product": "BusyBox", "version": "1.0"},
+        ],
+    }]
+    first = store.compare_inventory(current)
+    assert [item["category"] for item in first] == ["inventory", "inventory"]
+    assert "новое сетевое устройство" in first[0]["title"].lower()
+    assert "новая открытая" in first[1]["title"].lower()
+
+    store.record_nmap_results(
+        "192.0.2.0/24", "baseline", current, 0, "2026-01-01T00:00:00+00:00"
+    )
+    changed = [{
+        "address": "192.0.2.10",
+        "services": [
+            {"protocol": "tcp", "port": 23, "state": "open",
+             "name": "telnet", "product": "BusyBox", "version": "2.0"},
+        ],
+    }]
+    delta = store.compare_inventory(changed)
+    assert len(delta) == 1
+    assert delta[0]["title"] == "Изменился fingerprint сетевой службы"
+    assert "1.0" in delta[0]["evidence"]
+    assert "2.0" in delta[0]["evidence"]
