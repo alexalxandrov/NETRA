@@ -46,6 +46,7 @@ def correlate_evidence(
                 "ips": set(), "hostnames": set(), "os": set(), "services": [],
                 "ssids": set(), "security": set(), "evidence": set(), "frames": 0,
                 "type_guess": "тип не установлен", "type_confidence": "",
+                "hardware_facts": set(),
             }
         profiles[mac]["roles"].add(role)
         return profiles[mac]
@@ -104,12 +105,30 @@ def correlate_evidence(
         if nmap_vendor:
             p["vendor"] = nmap_vendor
 
+    ip_to_profile = {
+        address: item for item in profiles.values() for address in item["ips"]
+    }
+    unattached_hardware = []
+    for observation in packet_summary.get("hardware_observations", []):
+        entity = str(observation.get("entity") or "")
+        mac = normalize_mac(entity)
+        target = profile(mac, "идентификация по прикладным протоколам") if mac else ip_to_profile.get(entity)
+        facts = [str(value)[:180] for value in observation.get("facts", [])[:40]]
+        if target is not None:
+            target["hardware_facts"].update(facts)
+            if facts:
+                target["evidence"].add("DHCP/LLDP/CDP/SNMP/SSDP/HTTP/TLS fingerprint")
+        elif facts:
+            unattached_hardware.append({"entity": entity, "facts": facts})
+
     # Add devices even when no scan IP exists. OUI alone is vendor evidence, not a model ID.
     for p in profiles.values():
         services = p["services"]
         p["type_guess"], p["type_confidence"] = _device_kind(
-            services, list(p["hostnames"]) + list(p["os"])
+            services, list(p["hostnames"]) + list(p["os"]) + list(p["hardware_facts"])
         )
+        if p["hardware_facts"]:
+            p["evidence"].add("Обнаружены аппаратные/сетевые протокольные атрибуты")
         p["roles"] = sorted(p["roles"])
         p["ips"] = sorted(p["ips"])
         p["hostnames"] = sorted(p["hostnames"])
@@ -117,6 +136,7 @@ def correlate_evidence(
         p["ssids"] = sorted(p["ssids"])
         p["security"] = sorted(p["security"])
         p["evidence"] = sorted(p["evidence"])
+        p["hardware_facts"] = sorted(p["hardware_facts"])
         p["services"].sort(key=lambda item: (int(item.get("port") or 0), str(item.get("name") or "")))
 
     profiles_list = sorted(
@@ -131,6 +151,7 @@ def correlate_evidence(
         "unidentified_vendors": sum(not bool(item.get("vendor")) for item in profiles_list),
         "mac_database": resolver.evidence(),
         "activity_samples": packet_summary.get("activity_samples", [])[:300],
+        "unattached_hardware_observations": unattached_hardware[:500],
         "cross_source_note": (
             "Сопоставление выполняется по BSSID/MAC и IP из наблюдений. "
             "Совпадение по одному вендору или имени не доказывает, что это одна физическая модель."
@@ -141,7 +162,7 @@ def correlate_evidence(
 def render_correlation_report(report, result: dict, *, terminal: bool = True) -> None:
     report.section("DEVICE / WI-FI / SCAN EVIDENCE CORRELATION")
     header = (
-        f"Устройств по MAC: {result['device_count']}; вендор определён: "
+        f"Устройств по MAC/IP: {result['device_count']}; вендор определён: "
         f"{result['identified_vendors']}; неизвестен: {result['unidentified_vendors']}."
     )
     report.write_live(header) if terminal and hasattr(report, "write_live") else report.write(header)
@@ -150,29 +171,47 @@ def render_correlation_report(report, result: dict, *, terminal: bool = True) ->
         f"Локальная база OUI: {db['vendor_prefixes_loaded']:,} префиксов; "
         f"источники: {', '.join(db['databases']) or 'не найдены'}."
     )
-    report.write("Обнаруженные Wi-Fi AP:")
-    for ap in result["access_points"][:80]:
-        line = (
-            f"  {ap['ssid']} | {ap['bssid']} | {ap['vendor'] or 'vendor unknown'} | "
-            f"CH={ap['channel'] or '?'} | {ap['security']} | "
-            f"clients={ap['clients']} | frames={ap['captured_frames']}"
+    report.write(f"Обнаружено Wi-Fi AP: {len(result['access_points'])}.")
+    report.write(f"Профилей MAC/IP: {len(result['devices'])}; неподвязанных protocol-facts: {len(result['unattached_hardware_observations'])}.")
+    report.write("Полная таблица идентификации и аппаратных фактов: diagnostics.log.")
+    lines = ["===== COMPLETE DEVICE / AP CORRELATION =====", "ACCESS POINTS"]
+    for ap in result["access_points"]:
+        lines.append(
+            f"AP | {ap['ssid']} | {ap['bssid']} | {ap['vendor'] or 'vendor unknown'} | "
+            f"CH={ap['channel'] or '?'} | {ap['security']} | clients={ap['clients']} | "
+            f"frames={ap['captured_frames']}"
         )
-        report.write_live(line) if terminal and hasattr(report, "write_live") else report.write(line)
-    report.write("Профили MAC / аппаратные признаки:")
-    for item in result["devices"][:120]:
-        label = (
-            f"  {item['mac']} | {item['vendor'] or 'vendor unknown'} | "
-            f"{item['type_guess']} | IP={','.join(item['ips']) or 'не наблюдался'} | "
-            f"SSID={','.join(item['ssids']) or '—'}"
+    lines.append("DEVICE PROFILES")
+    for item in result["devices"]:
+        lines.append(
+            f"DEVICE | {item['mac']} | {item['vendor'] or 'vendor unknown'} | "
+            f"{item['type_guess']} | IP={','.join(item['ips']) or '—'} | "
+            f"SSID={','.join(item['ssids']) or '—'} | confidence={item['type_confidence']}"
         )
-        report.write_live(label) if terminal and hasattr(report, "write_live") else report.write(label)
-        for evidence in item["evidence"][:8]:
-            report.write("      evidence: " + evidence)
-        if item["services"]:
-            for service in item["services"][:12]:
-                report.write(
-                    f"      {service.get('protocol')}/{service.get('port')} "
-                    f"{service.get('name') or ''} {service.get('product') or ''} "
-                    f"{service.get('version') or ''}".strip()
-                )
+        lines.extend("  EVIDENCE | " + fact for fact in item["evidence"])
+        lines.extend("  HARDWARE | " + fact for fact in item["hardware_facts"])
+        for service in item["services"]:
+            lines.append(
+                f"  SERVICE | {service.get('protocol')}/{service.get('port')} "
+                f"{service.get('name') or ''} {service.get('product') or ''} "
+                f"{service.get('version') or ''}".strip()
+            )
+    for item in result["unattached_hardware_observations"]:
+        lines.append(f"UNATTACHED | {item['entity']}")
+        lines.extend("  FACT | " + fact for fact in item["facts"])
+    if hasattr(report, "write_raw"):
+        report.write_raw("\n" + "\n".join(lines) + "\n")
+    if terminal:
+        print("\nNETRA // DEVICE CORRELATION — TOP OBSERVATIONS")
+        for ap in result["access_points"][:30]:
+            print(
+                f"  AP {ap['ssid'] or '<hidden>'} | {ap['bssid']} | "
+                f"{ap['vendor'] or 'vendor ?'} | CH={ap['channel'] or '?'} | {ap['security']}"
+            )
+        for item in result["devices"][:50]:
+            print(
+                f"  {item['mac']} | {item['vendor'] or 'vendor ?'} | "
+                f"{item['type_guess']} | IP={','.join(item['ips']) or '—'}"
+            )
+        print("  Полная инвентаризация: diagnostics.log")
     report.write(result["cross_source_note"])
