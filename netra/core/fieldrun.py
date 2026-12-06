@@ -2200,11 +2200,17 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         supplemental_services(report, analysis_records)
         nikto_checks(report, analysis_records)
         local_audit(report)
-        if focused_mode:
+        if focused_mode and device_targets:
             report.write(
                 "Дополнительные full TCP/UDP sweep пропущены: для выбранных устройств "
                 "уже выполнены полный TCP 1–65535 и UDP-профиль, выбранный оператором "
                 "(top-100 или полный диапазон 1–65535)."
+            )
+            extended_records = []
+        elif focused_mode:
+            report.write(
+                "Расширенные TCP/UDP sweep пропущены: оператор выбрал NONE; "
+                "сохранена только быстрая TCP-инвентаризация top-100."
             )
             extended_records = []
         else:
