@@ -644,11 +644,14 @@ def select_interface(report: Report) -> tuple[str, bool]:
     for item in links:
         name = str(item.get("ifname", ""))
         state = str(item.get("operstate", "UNKNOWN")).upper()
-        if not name or name == "lo" or state == "DOWN":
+        is_wireless = name in wireless
+        # A disconnected/down Wi-Fi adapter remains a valid monitor-mode candidate:
+        # it does not need an IP address or an active association.
+        if not name or name == "lo" or (state == "DOWN" and not is_wireless):
             continue
         if tshark_devices and name not in tshark_devices:
             continue
-        candidates.append((name, state, addresses.get(name, []), name in wireless))
+        candidates.append((name, state, addresses.get(name, []), is_wireless))
 
     if not candidates:
         raise RuntimeError("Нет доступных TShark сетевых интерфейсов для захвата.")
