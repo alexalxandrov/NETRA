@@ -56,8 +56,13 @@ def choose_analysis_targets(
 def packet_display_filter(address: str) -> str:
     """Return a Wireshark display filter matching either endpoint."""
     ip = ipaddress.ip_address(address)
-    field = "ip.addr" if ip.version == 4 else "ipv6.addr"
-    return f"{field} == {ip.compressed}"
+    if ip.version == 4:
+        return (
+            f"(ip.addr == {ip.compressed}) || "
+            f"(arp.src.proto_ipv4 == {ip.compressed}) || "
+            f"(arp.dst.proto_ipv4 == {ip.compressed})"
+        )
+    return f"ipv6.addr == {ip.compressed}"
 
 
 def validate_discovered_target(address: str, discovered_hosts: Iterable[str]) -> str:
