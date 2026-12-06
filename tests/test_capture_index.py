@@ -3,9 +3,12 @@ import io
 from netra.core.capture_index import index_capture
 from netra.core.database import Store
 from netra.core.fieldrun import Report
+from netra.core.packet import FIELDS
 
 
 def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypatch):
+    monkeypatch.setattr("netra.core.capture_index.get_supported_tshark_fields", lambda: FIELDS)
+    monkeypatch.setattr("netra.core.capture_index._capture_frame_count", lambda _pcap: None)
     values = [
         "1", "1767225600.0", "", "", "192.0.2.1", "198.51.100.2",
         "", "", "eth:ip:udp:dns", "96", "Standard query", "", "", "53000", "53",
@@ -48,6 +51,8 @@ def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypat
 
 
 def test_russian_packet_explanations_continue_without_sqlite(tmp_path, monkeypatch):
+    monkeypatch.setattr("netra.core.capture_index.get_supported_tshark_fields", lambda: FIELDS)
+    monkeypatch.setattr("netra.core.capture_index._capture_frame_count", lambda _pcap: None)
     values = [
         "2", "1767225600.0", "", "", "192.0.2.1", "198.51.100.2",
         "", "", "eth:ip:udp:dns", "96", "Standard query", "", "", "53000", "53",
@@ -82,6 +87,8 @@ def test_russian_packet_explanations_continue_without_sqlite(tmp_path, monkeypat
 
 
 def test_index_capture_filters_selected_wifi_bssid(tmp_path, monkeypatch):
+    monkeypatch.setattr("netra.core.capture_index.get_supported_tshark_fields", lambda: FIELDS)
+    monkeypatch.setattr("netra.core.capture_index._capture_frame_count", lambda _pcap: None)
     captured = {}
     class FakeProcess:
         def __init__(self):
