@@ -30,7 +30,7 @@ def test_tshark_decryption_options_accept_keylog_and_wifi_credentials(tmp_path):
     keylog.write_text("CLIENT_RANDOM fake\n")
     options = tshark_decryption_options(keylog, ("Lab", "strong-passphrase"))
     assert "tls.keylog_file:" + str(keylog) in options
-    assert options[-2:] == ["-C", "NETRA"]
+    assert options[:2] == ["-C", "NETRA"]
 
 
 def test_command_log_redacts_wifi_key_and_tls_keylog_path(tmp_path):
