@@ -103,6 +103,15 @@ class Report:
             "MISSING TOOL INSTALLATION": "УСТАНОВКА ОТСУТСТВУЮЩИХ ИНСТРУМЕНТОВ",
             "POST-INSTALL CHECK": "ПРОВЕРКА ПОСЛЕ УСТАНОВКИ",
             "INTERFACE SELECTION": "ВЫБОР СЕТЕВОГО ИНТЕРФЕЙСА",
+            "AUTOMATIC SCAN SCOPE SELECTION": "ВЫБОР ОБЛАСТИ СКАНИРОВАНИЯ",
+            "LOCAL SUBNET DISCOVERY": "ОБНАРУЖЕНИЕ ЛОКАЛЬНЫХ ПОДСЕТЕЙ",
+            "LOCAL NETWORK TOPOLOGY": "ТОПОЛОГИЯ ЛОКАЛЬНОЙ СЕТИ",
+            "LOCAL HOST AND NETWORK DIAGNOSTICS": "ДИАГНОСТИКА СИСТЕМЫ И СЕТИ",
+            "/etc/resolv.conf": "НАСТРОЙКИ DNS (/etc/resolv.conf)",
+            "PHASE 1 — TRAFFIC CAPTURE": "ЭТАП 1 — ЗАХВАТ СЕТЕВОГО ТРАФИКА",
+            "WIRELESS RESTORATION": "ВОССТАНОВЛЕНИЕ РЕЖИМА WI-FI",
+            "EXPOSURE AND POTENTIAL ENTRY-POINT REVIEW": "АНАЛИЗ ОТКРЫТЫХ СЛУЖБ И ТОЧЕК ДОСТУПА",
+            "SUPPLEMENTAL SERVICE RECONNAISSANCE": "ДОПОЛНИТЕЛЬНОЕ ИССЛЕДОВАНИЕ СЛУЖБ",
             "PHASE 2 — OFFLINE DPI AND PCAPNG ANALYSIS": "ЭТАП 2 — АНАЛИЗ ЗАХВАТА И DPI",
             "PHASE 3 — NMAP HOST DISCOVERY (NO PORTS)": "ЭТАП 3 — ОБНАРУЖЕНИЕ УСТРОЙСТВ",
             "PHASE 4 — FAST TCP SERVICE INVENTORY": "ЭТАП 4 — БЫСТРАЯ ИНВЕНТАРИЗАЦИЯ TCP-СЛУЖБ",
@@ -114,6 +123,12 @@ class Report:
             "SQLITE EVIDENCE ARCHIVE SUMMARY": "СВОДКА ЛОКАЛЬНОГО АРХИВА SQLITE",
         }
         title = translations.get(title, title)
+        if title.startswith("TRAFFIC ASSOCIATED WITH "):
+            title = "ТРАФИК, СВЯЗАННЫЙ С УСТРОЙСТВОМ " + title.removeprefix("TRAFFIC ASSOCIATED WITH ")
+        if title.startswith("PASSIVE WI-FI INVENTORY"):
+            title = title.replace("PASSIVE WI-FI INVENTORY", "ПАССИВНАЯ ИНВЕНТАРИЗАЦИЯ WI-FI")
+        if title.startswith("PASSIVE WI-FI NETXML"):
+            title = title.replace("PASSIVE WI-FI NETXML", "ПАССИВНЫЕ ДАННЫЕ WI-FI NETXML")
         line = "═" * 14 + f" {title} " + "═" * 14
         self.write("\n" + line)
         print(f"\n\033[96m\033[1m{line}\033[0m")
@@ -1540,15 +1555,50 @@ def write_summary(
     report.write(f"Интерфейс: {interface}")
     report.write("Обнаруженные локальные подсети: " + (", ".join(scopes) if scopes else "не обнаружены"))
     report.write(f"Обнаружено активных узлов: {len(hosts)}")
-    report.write(f"Узлов с результатами TCP-инвентаризации: {len(records)}")
+    report.write(f"Узлов с результатами инвентаризации: {len(records)}")
     total = sum(
         service["state"] == "open"
         for host in records for service in host["services"]
     )
-    report.write(f"Наблюдений открытых служб: {total}")
-    report.write("Устройства:")
-    for host in hosts:
-        report.write(f"  {host}")
+    report.write(f"Обнаружено открытых служб: {total}")
+    report.write("ПОДРОБНО: ЧТО ИМЕННО НАЙДЕНО")
+    by_address = {host["address"]: host for host in records}
+    for address in hosts:
+        host = by_address.get(address, {"services": []})
+        identity = " ".join(
+            value for value in (host.get("hostname", ""), host.get("vendor", "")) if value
+        )
+        os_guess = host.get("os_guess", "")
+        if os_guess:
+            identity = (identity + "; " if identity else "") + f"предположение об ОС: {os_guess}"
+            if host.get("os_accuracy"):
+                identity += f" (точность Nmap {host['os_accuracy']}%)"
+        report.write(f"УСТРОЙСТВО {address}" + (f" — {identity}" if identity else ""))
+        opened = [
+            item for item in host.get("services", [])
+            if item.get("state") == "open"
+        ]
+        if not opened:
+            report.write("  Открытые службы не подтверждены в выполненных проверках.")
+        for service in sorted(opened, key=lambda item: (item.get("protocol", "tcp"), item.get("port", 0))):
+            details = " ".join(
+                value for value in (
+                    service.get("name", ""), service.get("product", ""),
+                    service.get("version", ""), service.get("extrainfo", ""),
+                ) if value
+            )
+            report.write(
+                f"  {service.get('protocol', 'tcp')}/{service.get('port')} — "
+                f"{details or 'служба не идентифицирована'}"
+                + (f"; причина состояния: {service['reason']}" if service.get("reason") else "")
+            )
+            for cpe in service.get("cpe", []):
+                if cpe:
+                    report.write(f"    CPE: {cpe}")
+            for script in service.get("scripts", []):
+                report.write(f"    NSE {script.get('id', '')}: {script.get('output', '')}")
+        for script in host.get("host_scripts", []):
+            report.write(f"  NSE {script.get('id', '')}: {script.get('output', '')}")
     report.write(f"Размер исходного PCAPNG: {pcap.stat().st_size if pcap.exists() else 0} байт")
     report.write("Файлы сессии: report.txt и traffic_capture.pcapng.")
     report.write("SQLite хранит метаданные пакетов, инвентарь, службы, сессии и доказательные находки отдельно от каталога сессии.")
