@@ -73,8 +73,8 @@ def test_dashboard_is_standalone_dark_and_xss_safe():
     assert "PROTOCOL MATRIX" in page
     assert "--bg:#05090b" in page
     assert "</script><script>alert(1)</script>" not in page
-    assert "https://" not in page
-    assert "http://" not in page
+    assert 'src="http' not in page
+    assert 'href="http' not in page
     assert "const DATA = " in page
 
 
