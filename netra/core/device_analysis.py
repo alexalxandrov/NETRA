@@ -28,7 +28,7 @@ def render_asset_selection(
         for item in service_records
         if item.get("address")
     }
-    green, cyan, amber, reset = (
+    green, cyan, amber, reset = ("\033[92m", "\033[96m", "\033[93m", "\033[0m")
         "\033[92m", "\033[96m", "\033[93m", "\033[0m"
     )
     print()
