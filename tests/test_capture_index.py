@@ -17,6 +17,8 @@ def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypat
             self.stdout = io.BytesIO(line)
         def wait(self):
             return 0
+        def poll(self):
+            return 0
 
     monkeypatch.setattr(
         "netra.core.capture_index.subprocess.Popen",
