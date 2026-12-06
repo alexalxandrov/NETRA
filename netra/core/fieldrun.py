@@ -209,8 +209,9 @@ class Report:
         disk_guard_triggered = False
         termination_stage = 0
         termination_deadline = 0.0
-        deadline = time.monotonic() + timeout if timeout is not None else None
-        last_progress = time.monotonic()
+        stage_started = time.monotonic()
+        deadline = stage_started + timeout if timeout is not None else None
+        last_progress = stage_started
 
         if terminal_output:
             print(f"\n[TOOL OUTPUT] {label}")
@@ -223,10 +224,10 @@ class Report:
             while selector.get_map() or proc.poll() is None:
                 now = time.monotonic()
                 if now - last_progress >= 1.0 and sys.stdout.isatty():
-                    elapsed = now - (deadline - timeout) if deadline is not None and timeout is not None else now - last_progress
+                    elapsed = now - stage_started
+                    clock = f"{elapsed:.0f}/{timeout}s" if timeout is not None else f"{elapsed:.0f}s elapsed"
                     status = (
-                        f"\r[PROGRESS] {label[:42]:<42} | "
-                        f"{now - last_progress:.0f}s tick | "
+                        f"\r[PROGRESS] {label[:38]:<38} | {clock:<12} | "
                         f"stdout {byte_counts['stdout']:,} B / stderr {byte_counts['stderr']:,} B"
                     )
                     sys.stdout.write(status[:150])
@@ -2501,6 +2502,12 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         except Exception as exc:
             report.write(f"SQLite Wi-Fi/MAC persistence error: {type(exc).__name__}: {exc}")
     correlated = correlate_evidence(packet_summary, report.wifi_networks, records, resolver)
+    print(
+        f"[PROGRESS] Correlation complete: {correlated.get('device_count', 0)} device profiles, "
+        f"{len(correlated.get('access_points', []))} APs, "
+        f"{len(correlated.get('unattached_hardware', []))} unattached hardware observations.",
+        flush=True,
+    )
     render_correlation_report(report, correlated)
     report.section("OFFLINE EVIDENCE INTERPRETATION")
     report.write("Анализ выполняется полностью локально детерминированными правилами, dissector-ами TShark и корреляцией SQLite.")
