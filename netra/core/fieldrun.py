@@ -1327,6 +1327,16 @@ def render_nmap_scan_summary(
             for (protocol, state), count in sorted(counts.items())
         ) or "сведения о состояниях портов отсутствуют"
         report.write(f"{label} — {host['address']}: {state_text}")
+        for item in host.get("extra_port_states", []):
+            protocol = str(item.get("protocol") or "unknown").upper()
+            state = state_ru.get(str(item.get("state") or "unknown"), str(item.get("state") or "unknown"))
+            for reason in item.get("reasons", []):
+                port_list = str(reason.get("ports") or "").strip()
+                if port_list:
+                    report.write(
+                        f"  {protocol} PORT LIST [{state}; count={reason.get('count', 0)}; "
+                        f"reason={reason.get('reason') or 'не указана'}]: {port_list}"
+                    )
         for service in sorted(
             host.get("services", []),
             key=lambda item: (item.get("protocol", "tcp"), int(item.get("port") or 0)),
