@@ -1,8 +1,11 @@
 """Streaming PCAPNG indexing into the local SQLite evidence archive."""
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from .database import Store
@@ -62,27 +65,77 @@ def index_capture(
                 stdin=subprocess.DEVNULL,
                 bufsize=0,
                 env=getattr(report, "child_env", None),
+                start_new_session=True,
             )
         except OSError as exc:
             report.write(f"PCAPNG indexing could not start: {type(exc).__name__}: {exc}")
             return 127, accumulator.summary()
 
-        assert process.stdout is not None
-        for raw_line in iter(process.stdout.readline, b""):
-            row = parse_tshark_line(raw_line.decode("utf-8", "replace").rstrip("\r\n"),
-                                    source_file=pcap.name)
-            if row is None:
-                continue
-            row["category"] = classify_packet(row)
-            accumulator.add(row)
-            batch.append(row)
-            if len(batch) >= batch_size:
-                store.packet_many(batch)
-                store.observe_arp_devices(batch)
-                stored += len(batch)
-                batch.clear()
-        rc = process.wait()
-        process.stdout.close()
+        interrupted = False
+        started = time.monotonic()
+        try:
+            assert process.stdout is not None
+            for raw_line in iter(process.stdout.readline, b""):
+                row = parse_tshark_line(
+                    raw_line.decode("utf-8", "replace").rstrip("\r\n"),
+                    source_file=pcap.name,
+                )
+                if row is None:
+                    continue
+                row["category"] = classify_packet(row)
+                accumulator.add(row)
+                batch.append(row)
+                if len(batch) >= batch_size:
+                    store.packet_many(batch)
+                    store.observe_arp_devices(batch)
+                    stored += len(batch)
+                    batch.clear()
+                if accumulator.packet_count and accumulator.packet_count % 50000 == 0:
+                    elapsed = max(time.monotonic() - started, 0.001)
+                    print(
+                        f"[INDEX] {accumulator.packet_count:,} packets parsed; "
+                        f"{stored:,} committed; {elapsed:.1f}s"
+                    )
+            rc = process.wait()
+        except KeyboardInterrupt:
+            interrupted = True
+            report.write("Operator interrupted offline index; stopping TShark and preserving completed batches.")
+            try:
+                os.killpg(process.pid, signal.SIGINT)
+                process.wait(timeout=20)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    process.wait(timeout=5)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+            rc = 130
+        except Exception:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    process.wait(timeout=5)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+            raise
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+
         stderr_file.seek(0)
         stderr = stderr_file.read().decode("utf-8", "replace")
 
@@ -92,6 +145,8 @@ def index_capture(
         stored += len(batch)
     summary = accumulator.summary()
     report.write(f"TShark indexing exit code: {rc}")
+    if interrupted:
+        report.write("Индексация прервана оператором; в SQLite сохранена обработанная часть захвата.")
     report.write(f"Packets written to SQLite: {stored}")
     report.write(f"Bytes represented by packet metadata: {summary['bytes']}")
     if stderr.strip():
