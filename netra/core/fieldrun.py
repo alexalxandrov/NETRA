@@ -2176,8 +2176,9 @@ def run_field_session(report: Report, output_dir: Path) -> int:
                 topology = summarize_interface_topology(report, interface, scopes)
             elif not selected_wifi.get("is_open"):
                 report.write(
-                    "Protected AP selected: no association or active host scan will be attempted "
-                    "without operator-supplied credentials and successful legitimate association."
+                    "Protected AP selected: supplied WPA key (if any) is used only for offline "
+                    "decryption of this BSSID. This run does not associate to protected APs; "
+                    "no IP-scope discovery or active host scan is attempted."
                 )
         else:
             report.write(
