@@ -144,6 +144,8 @@ def render_terminal_overview(
     findings: list[dict[str, Any]] | None = None,
     selected_hosts: list[str] | None = None,
     scan_coverage: dict[str, dict[str, str]] | None = None,
+    wifi_networks: list[dict[str, Any]] | None = None,
+    selected_wifi: dict[str, Any] | None = None,
     stream: TextIO | None = None,
 ) -> dict[str, int]:
     """Print a cyber-console overview without creating an output file."""
@@ -154,6 +156,11 @@ def render_terminal_overview(
     protocols = [(str(n), int(v)) for n, v in packet_summary.get("protocols", [])]
     classes = [(str(n), int(v)) for n, v in packet_summary.get("classes", [])]
     flows = list(packet_summary.get("top_flows", []) or [])
+    activities = [
+        (str(activity), int(count))
+        for activity, count in packet_summary.get("application_activities", [])
+    ]
+    wifi_networks = wifi_networks or []
     packets = int(packet_summary.get("packets") or 0)
     byte_count = int(packet_summary.get("bytes") or 0)
     opened = sum(asset["open_services"] for asset in assets)
@@ -169,7 +176,37 @@ def render_terminal_overview(
           f"TRAFFIC {_fmt_bytes(byte_count)}  │  OPEN SERVICES {opened:,}  │  "
           f"FINDINGS {len(findings):,}", file=out)
 
-    print(f"\n{_AMBER}[01] LOGICAL SCOPE MAP{_RESET}", file=out)
+    print(f"\n{_AMBER}[01] WI-FI RF INVENTORY{_RESET}", file=out)
+    if wifi_networks:
+        for network in wifi_networks[:12]:
+            is_selected = selected_wifi is not None and (
+                network.get("bssid") == selected_wifi.get("bssid")
+            )
+            marker = "*" if is_selected else " "
+            ssid = _clip(network.get("ssid") or "<hidden>", 22)
+            bssid = _clip(network.get("bssid") or "?", 17)
+            channel = network.get("channel") or "?"
+            signal = network.get("signal_dbm")
+            security = _clip(network.get("security") or "UNKNOWN", 18)
+            clients = len(network.get("clients", []) or [])
+            print(
+                f"  {_GREEN}{marker}{_RESET} {ssid:<22} {bssid:<17} "
+                f"CH {str(channel):>3}  {str(signal if signal is not None else '?'):>4} dBm  "
+                f"{security:<18} {clients:>3} clients",
+                file=out,
+            )
+        if len(wifi_networks) > 12:
+            print(f"  … ещё {len(wifi_networks) - 12} точек в report.txt", file=out)
+    else:
+        print("  Wi-Fi AP inventory not collected in this session.", file=out)
+    if selected_wifi is not None:
+        print(
+            f"  FOCUSED AP: {_clip(selected_wifi.get('ssid') or '<hidden>', 30)} "
+            f"({selected_wifi.get('bssid')}); security={selected_wifi.get('security')}",
+            file=out,
+        )
+
+    print(f"\n{_AMBER}[02] LOGICAL SCOPE MAP{_RESET}", file=out)
     print("     IP сгруппированы по подсети; линии не означают физические соединения.",
           file=out)
     groups = _scope_groups(assets, scopes)
@@ -191,7 +228,7 @@ def render_terminal_overview(
         if len(members) > 18:
             print(f"    └─ … ещё {len(members)-18} узлов в подсети", file=out)
 
-    print(f"\n{_AMBER}[02] ASSET / PORT AUDIT{_RESET}", file=out)
+    print(f"\n{_AMBER}[03] ASSET / PORT AUDIT{_RESET}", file=out)
     print(f"  {'#':>3} {'IP ADDRESS':<16} {'HOSTNAME':<19} {'MAC / VENDOR':<22} "
           f"{'OPEN SERVICES':<22} {'TCP':<15} {'UDP':<15}", file=out)
     print("  " + "─" * 114, file=out)
@@ -211,11 +248,24 @@ def render_terminal_overview(
     if not assets:
         print("  Устройства не обнаружены.", file=out)
 
-    print(f"\n{_AMBER}[03] PROTOCOL MATRIX{_RESET}", file=out)
+    print(f"\n{_AMBER}[04] PROTOCOL MATRIX{_RESET}", file=out)
     _render_bars(out, "  PROTOCOLS", protocols)
     _render_bars(out, "  TRAFFIC CLASSES", classes)
 
-    print(f"\n{_AMBER}[04] TOP CAPTURED FLOWS{_RESET}", file=out)
+    print(f"\n{_AMBER}[05] APPLICATION ACTIVITY / ЧТО ДЕЛАЛИ УСТРОЙСТВА{_RESET}", file=out)
+    if not activities:
+        print(
+            "  прикладные действия не распознаны; возможно WPA/TLS/QUIC шифрование "
+            "или недостаточно данных",
+            file=out,
+        )
+    for activity, count in activities[:10]:
+        print(
+            f"  {_GREEN}{count:>7,}x{_RESET} {_clip(activity, 160)}",
+            file=out,
+        )
+
+    print(f"\n{_AMBER}[06] TOP CAPTURED FLOWS{_RESET}", file=out)
     if not flows:
         print("  потоки не зафиксированы", file=out)
     for flow in flows[:6]:
@@ -227,7 +277,7 @@ def render_terminal_overview(
               f"{int(flow.get('packets') or 0):>7,} pkt  "
               f"{_fmt_bytes(flow.get('bytes') or 0)}", file=out)
 
-    print(f"\n{_AMBER}[05] EVIDENCE FINDINGS{_RESET}", file=out)
+    print(f"\n{_AMBER}[07] EVIDENCE FINDINGS{_RESET}", file=out)
     if not findings:
         print("  автоматические правила не сформировали находок", file=out)
     for item in findings[:10]:
