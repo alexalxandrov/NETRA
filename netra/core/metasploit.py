@@ -60,6 +60,18 @@ def _service_family(service: dict) -> str:
         return "postgresql"
     if name in {"ms-wbt-server", "rdp"} or port == 3389:
         return "rdp"
+    if name in {"ms-sql-s", "mssql"} or port == 1433:
+        return "mssql"
+    if name == "snmp" or port in {161, 162}:
+        return "snmp"
+    if name == "vnc" or port in {5900, 5901, 5902}:
+        return "vnc"
+    if name == "redis" or port == 6379:
+        return "redis"
+    if name in {"ldap", "ldaps"} or port in {389, 636}:
+        return "ldap"
+    if name in {"nfs", "mountd"} or port == 2049:
+        return "nfs"
     return ""
 
 
