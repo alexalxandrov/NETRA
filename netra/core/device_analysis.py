@@ -28,12 +28,15 @@ def choose_analysis_targets(
         key=lambda value: (ipaddress.ip_address(value).version,
                            int(ipaddress.ip_address(value))),
     )
-    if not ask_yes_no("Хотите проанализировать конкретное устройство?"):
+    if not ask_yes_no(
+        "Выбрать конкретное обнаруженное устройство для полного TCP-сканирования 1–65535 "
+        "и отдельного выбора UDP-профиля?"
+    ):
         return hosts, False
 
     while True:
         raw = ask_input(
-            "Введите IP устройства (Enter — все обнаруженные устройства): "
+            "Введите IP одного обнаруженного устройства (Enter — ВСЕ устройства; это дольше): "
         ).strip()
         if not raw:
             return hosts, True
