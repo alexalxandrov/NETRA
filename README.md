@@ -1,4 +1,4 @@
-# NETRA 0.7.0
+# NETRA 0.8.0
 
 NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-only network capture, DPI and authorized local-network assessment workflow for Kali Linux and Debian.
 
@@ -44,7 +44,7 @@ Packet metadata is indexed from the entire PCAPNG in bounded batches and written
 
 ## Focused device analysis
 
-After host discovery NETRA asks whether to focus on one device. A discovered IP triggers full TCP ports 1–65535, OS fingerprinting when privileges allow, UDP top-100 inventory, service-specific metadata checks and safe NSE checks. Pressing Enter at the IP prompt selects every discovered device. The follow-up traffic question applies a Wireshark display filter to both directions, so packets with the address as either source or destination are analysed. DNS, TLS SNI, protocol hierarchy and TCP/UDP conversations are included.
+After host discovery NETRA asks whether to focus on one discovered device. A focused IP triggers full TCP ports 1–65535, OS fingerprinting when privileges allow, then an explicit choice between full UDP ports 1–65535 and UDP top-100. The all-host extended scan path offers full TCP and full UDP scans separately. Nmap XML is parsed into Russian summaries of open, closed, filtered and open|filtered states, including the number of ports represented by compressed `extraports` records. Commands, arguments, progress output, stderr, exit codes and durations are retained in `report.txt` and shown in the terminal. Pressing Enter at the IP prompt selects every discovered device. The follow-up traffic question applies a Wireshark display filter to both directions.
 
 ## Decryption
 
@@ -52,7 +52,7 @@ TLS decryption is attempted only when an operator supplies an existing NSS/Wires
 
 ## Live tool output
 
-NETRA mirrors the live stdout/stderr output of each launched utility directly into the terminal while also saving it in `report.txt`. Tool diagnostics are shown under a `[TOOL OUTPUT]` heading, interleaved with NETRA's own stage/status messages, so the operator can see what Nmap, TShark, APT, Metasploit and other utilities are doing while they run.
+NETRA mirrors live stdout/stderr from each launched utility into the terminal and `report.txt`. Each command line is printed before launch. Debug records include return code, byte counts, timeout/disk-guard state, start/end timestamps and elapsed time. Python exceptions include a full traceback. To avoid holding large `-V` outputs in memory, stream output is written incrementally. NETRA obtains a sudo timestamp from the foreground terminal and refreshes it during long sessions; the NETRA process and its files remain owned by the ordinary user. Do not run `sudo netra`.
 
 Machine-readable Nmap XML is kept in memory and in the report for parsing, but is not dumped raw onto the terminal. Nmap's human-readable diagnostics/progress from stderr remain visible.
 
@@ -64,9 +64,15 @@ If active local-network assessment is approved, Nmap first performs host discove
 
 The report can also include potential exposure indicators, curated safe NSE results, RPC/NFS/SMB metadata, TLS checks, web fingerprints and local SearchSploit references. NETRA-authored report headings, findings, device inventory and recommendations are in Russian; third-party utility output, protocol names, product names, CPEs and CVE identifiers retain their original technical wording.
 
-## Optional long-running checks
+## Full port scans and debug output
 
-Each optional operation is offered separately and requires an explicit answer: Metasploit, Nmap safe NSE, Nikto, local host audit, full TCP ports 1–65535, UDP top-50 and verbose dissection of the first 3000 captured frames.
+The focused-device workflow always runs a full TCP scan of ports 1–65535. It then asks whether to scan all UDP ports 1–65535 or only the top 100. When no device is focused, the extended scan menu separately offers a full TCP sweep and a full UDP sweep over all discovered hosts. Full UDP scans can take a long time and are not silently started. Nmap `-oX -` output is parsed; complete command lines, human-readable progress and structured port-state counts are retained in the report. The report includes explicit open/filtered ports and aggregate closed/filtered counts from Nmap's `extraports` summaries.
+
+## Deterministic Russian protocol explanations — no AI
+
+NETRA uses TShark/Wireshark dissectors plus a local rule-based Russian explanation layer. When enabled, the stream indexer writes a Russian explanation for every captured frame: timestamp, endpoints, MAC/IP addresses, ports, protocol stack, frame length, classification, DNS queries, TLS SNI and supported HTTP/Wi-Fi metadata. Additional fields include TCP flags/stream identifiers, IP TTL, DNS types and response codes, TLS record/handshake fields, HTTP host/method/URI/status, QUIC version, Wi-Fi BSSID/SA/DA, subtype, radiotap signal/frequency and EAPOL type where those fields are present. `tshark -V` can also be run for every frame. Unknown protocol labels are preserved and explicitly marked as not yet described; NETRA does not invent meanings.
+
+This is deterministic protocol decoding, not an AI model. It can explain the fields exposed by installed Wireshark dissectors, but it cannot infer application semantics that are not present in the capture. Encrypted TLS/HTTPS/QUIC and WPA/WPA2 payloads are decoded only when valid session secrets or the operator's Wi-Fi credentials and a suitable four-way handshake are available. WPA3, missing handshakes, certificate pinning/application encryption, truncated captures and unsupported proprietary protocols can remain opaque. No deauthentication or forced handshake is used.
 
 ## Automated evidence and analysis
 
@@ -85,8 +91,9 @@ The final report includes the observed interface topology, addresses, directly c
 - Metasploit is limited to auxiliary version-identification modules. SearchSploit performs local reference lookup only.
 - No exploit modules, payloads, credential attacks, brute force, deauthentication, packet injection or DoS checks are run.
 - Exposure findings are indicators for review, not proof of vulnerability or compromise.
-- No Ollama, local/cloud LLM, cloud API or external AI service is used.
+- No Ollama, local/cloud LLM, cloud API or external AI service is used; Russian explanations are deterministic protocol dissector/rule output.
 - Decryption is attempted only with keys explicitly supplied by the operator.
+- NETRA stays unprivileged. It acquires and refreshes a sudo timestamp from the controlling terminal for privileged child utilities; if authentication fails, the report records the failure instead of claiming those checks succeeded.
 
 ## Install
 
