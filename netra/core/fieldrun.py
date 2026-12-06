@@ -32,6 +32,7 @@ from .device_analysis import (
 
 VERSION = "0.6.0"
 MAX_SCOPE_ADDRESSES = 4096
+MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
     "tshark": ("tshark",), "wireshark-common": ("dumpcap", "capinfos"),
     "tcpdump": ("tcpdump",), "nmap": ("nmap",), "iproute2": ("ip", "ss"),
@@ -99,7 +100,9 @@ class Report:
         interrupt_on_timeout: bool = False,
         capture: bool = False,
         hide_machine_stdout: bool = False,
-    ) -> tuple[int, str, str, bool]:
+        disk_guard_path: Path | None = None,
+        minimum_free_bytes: int = MIN_CAPTURE_FREE_BYTES,
+    ) -> tuple[int, str, str, bool, bool]:
         """Relay child output live, retain it in the report, and optionally return it."""
         selector = selectors.DefaultSelector()
         channels: dict[str, object] = {}
@@ -118,6 +121,7 @@ class Report:
             selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
 
         timed_out = False
+        disk_guard_triggered = False
         termination_stage = 0
         termination_deadline = 0.0
         deadline = time.monotonic() + timeout if timeout is not None else None
@@ -134,6 +138,25 @@ class Report:
                     termination_stage = 1
                     self._signal_group(proc, signal.SIGINT if interrupt_on_timeout else signal.SIGTERM)
                     termination_deadline = now + (20 if interrupt_on_timeout else 5)
+                if (
+                    termination_stage == 0
+                    and disk_guard_path is not None
+                    and proc.poll() is None
+                ):
+                    try:
+                        free_bytes = shutil.disk_usage(disk_guard_path).free
+                    except OSError:
+                        free_bytes = minimum_free_bytes + 1
+                    if free_bytes < minimum_free_bytes:
+                        disk_guard_triggered = True
+                        termination_stage = 1
+                        self.write(
+                            f"[SAFETY] Free space below {minimum_free_bytes:,} bytes; "
+                            "sending SIGINT for graceful capture shutdown."
+                        )
+                        print("\n[SAFETY] Недостаточно свободного места; захват завершается корректно.")
+                        self._signal_group(proc, signal.SIGINT)
+                        termination_deadline = now + 20
                 elif termination_stage == 1 and now >= termination_deadline and proc.poll() is None:
                     termination_stage = 2
                     self._signal_group(proc, signal.SIGTERM)
@@ -220,7 +243,7 @@ class Report:
                 self.write_raw("\n")
             sys.stdout.write("\n")
             sys.stdout.flush()
-        return rc, stdout, stderr, timed_out
+        return rc, stdout, stderr, timed_out, disk_guard_triggered
 
     def stream_command(
         self, label: str, command: list[str], timeout: int | None = 300,
