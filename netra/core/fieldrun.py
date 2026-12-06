@@ -34,6 +34,7 @@ from .device_analysis import (
     summarize_device_findings,
 )
 from .terminal_ui import render_terminal_overview
+from .wifi import parse_airodump_csv, select_captured_network
 
 VERSION = "0.9.1"
 MAX_SCOPE_ADDRESSES = 4096
@@ -69,6 +70,7 @@ class Report:
         self.packet_detail = False
         self.scan_coverage: dict[str, dict[str, str]] = {}
         self.selected_hosts: list[str] = []
+        self.wifi_networks: list[dict[str, Any]] = []
 
     def close(self) -> None:
         if self.assessment_store is not None and self.assessment_tag:
@@ -171,6 +173,9 @@ class Report:
         terminal_output: bool = True,
         disk_guard_path: Path | None = None,
         minimum_free_bytes: int = MIN_CAPTURE_FREE_BYTES,
+        interrupt_grace_seconds: int = 20,
+        terminate_grace_seconds: int = 5,
+        kill_grace_seconds: int = 5,
     ) -> tuple[int, str, str, bool, bool]:
         """Relay child output live, retain it in the report, and optionally return it."""
         selector = selectors.DefaultSelector()
@@ -205,13 +210,16 @@ class Report:
             print(f"\n[TOOL OUTPUT] {label} — подробный вывод сохраняется в report.txt; дублирование в терминал отключено.")
 
         try:
-            while selector.get_map():
+            while selector.get_map() or proc.poll() is None:
                 now = time.monotonic()
                 if termination_stage == 0 and deadline is not None and now >= deadline and proc.poll() is None:
                     timed_out = True
                     termination_stage = 1
                     self._signal_group(proc, signal.SIGINT if interrupt_on_timeout else signal.SIGTERM)
-                    termination_deadline = now + (20 if interrupt_on_timeout else 5)
+                    termination_deadline = now + (
+                        interrupt_grace_seconds if interrupt_on_timeout
+                        else terminate_grace_seconds
+                    )
                 if (
                     termination_stage == 0
                     and disk_guard_path is not None
@@ -230,15 +238,15 @@ class Report:
                         )
                         print("\n[SAFETY] Недостаточно свободного места; захват завершается корректно.")
                         self._signal_group(proc, signal.SIGINT)
-                        termination_deadline = now + 20
+                        termination_deadline = time.monotonic() + interrupt_grace_seconds
                 elif termination_stage == 1 and now >= termination_deadline and proc.poll() is None:
                     termination_stage = 2
                     self._signal_group(proc, signal.SIGTERM)
-                    termination_deadline = now + 5
+                    termination_deadline = now + terminate_grace_seconds
                 elif termination_stage == 2 and now >= termination_deadline and proc.poll() is None:
                     termination_stage = 3
                     self._signal_group(proc, signal.SIGKILL)
-                    termination_deadline = now + 5
+                    termination_deadline = now + kill_grace_seconds
 
                 wait_for = 0.2
                 if termination_stage == 0 and deadline is not None:
@@ -335,6 +343,9 @@ class Report:
         disk_guard_path: Path | None = None,
         minimum_free_bytes: int = MIN_CAPTURE_FREE_BYTES,
         terminal_output: bool = True,
+        interrupt_grace_seconds: int = 20,
+        terminate_grace_seconds: int = 5,
+        kill_grace_seconds: int = 5,
     ) -> int:
         self.write(f"\n[COMMAND] {label}")
         safe_command = shlex.join(redact_tshark_command(command))
@@ -363,6 +374,9 @@ class Report:
                 disk_guard_path=disk_guard_path,
                 minimum_free_bytes=minimum_free_bytes,
                 terminal_output=terminal_output,
+                interrupt_grace_seconds=interrupt_grace_seconds,
+                terminate_grace_seconds=terminate_grace_seconds,
+                kill_grace_seconds=kill_grace_seconds,
             )
             if disk_guard_triggered:
                 error = f"capture stopped to preserve {minimum_free_bytes:,} bytes of free disk space"
@@ -857,7 +871,7 @@ def capture_network(report: Report, interface: str, seconds: int | None, pcap: P
     command = ["tshark", "-n", "-i", interface]
     if seconds is not None:
         command.extend(["-a", f"duration:{seconds}"])
-        timeout = seconds + 60
+        timeout = seconds + 10
         print(f"Capture: {interface} for {seconds // 60} minute(s)")
     else:
         timeout = None
@@ -906,13 +920,31 @@ def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: P
                     "airodump-ng", "--band", "abg", "--write", str(prefix),
                     "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if,
                 ]),
-                timeout=seconds + 45 if seconds is not None else None,
+                timeout=seconds,
                 interrupt_on_timeout=True,
+                interrupt_grace_seconds=2,
+                terminate_grace_seconds=2,
+                kill_grace_seconds=1,
                 disk_guard_path=pcap.parent,
             )
             for path in sorted(work.glob("survey-*.csv")):
+                csv_text = path.read_text(encoding="utf-8", errors="replace")
+                parsed_networks = parse_airodump_csv(csv_text)
+                if parsed_networks:
+                    existing = {item["bssid"]: item for item in report.wifi_networks}
+                    for network in parsed_networks:
+                        current = existing.get(network["bssid"])
+                        if current is None:
+                            existing[network["bssid"]] = network
+                        else:
+                            current.update({key: value for key, value in network.items() if key != "clients"})
+                            known_clients = {client["mac"] for client in current["clients"]}
+                            current["clients"].extend(
+                                client for client in network["clients"] if client["mac"] not in known_clients
+                            )
+                    report.wifi_networks = list(existing.values())
                 report.section(f"PASSIVE WI-FI INVENTORY — {path.name}")
-                report.write(path.read_text(encoding="utf-8", errors="replace"))
+                report.write(csv_text)
             for path in sorted(work.glob("survey-*.netxml")):
                 report.section(f"PASSIVE WI-FI NETXML — {path.name}")
                 report.write(path.read_text(encoding="utf-8", errors="replace"))
@@ -1006,10 +1038,17 @@ def restore_wifi(
 def analyze_capture(
     report: Report, pcap: Path, tls_keylog: Path | None = None,
     wifi_credentials: tuple[str, str] | None = None,
+    wifi_bssid: str | None = None,
 ) -> dict[str, int]:
     report.section("PHASE 2 — OFFLINE DPI AND PCAPNG ANALYSIS")
     results: dict[str, int] = {}
     tshark_base = ["tshark", "-n", *tshark_decryption_options(tls_keylog, wifi_credentials)]
+    wifi_filter = (
+        ["-Y", f"wlan.bssid == {wifi_bssid.lower()}"]
+        if wifi_bssid else []
+    )
+    if wifi_bssid and not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", wifi_bssid):
+        raise ValueError("Invalid Wi-Fi BSSID filter")
     if tls_keylog is not None:
         report.write("TLS session-key decryption enabled for offline dissection.")
     if wifi_credentials is not None:
@@ -1025,7 +1064,7 @@ def analyze_capture(
     ]
     for label, args in jobs:
         results[label] = report.stream_command(
-            label, [*tshark_base, "-r", str(pcap), *args], timeout=1800,
+            label, [*tshark_base, "-r", str(pcap), *wifi_filter, *args], timeout=1800,
         )
     report.write(
         "Полная индексация всех кадров в SQLite выполняется отдельным потоковым этапом; "
@@ -1038,7 +1077,7 @@ def analyze_capture(
         )
         results["Verbose packet dissection"] = report.stream_command(
             "Полная структурная расшифровка ВСЕХ кадров TShark -V",
-            [*tshark_base, "-r", str(pcap), "-V"],
+            [*tshark_base, "-r", str(pcap), *wifi_filter, "-V"],
             timeout=7200, disk_guard_path=pcap.parent, terminal_output=False,
         )
     elif yes_no(
@@ -1800,18 +1839,32 @@ def prompt_tls_keylog(report: Report) -> Path | None:
 
 
 def prompt_wifi_credentials(
-    report: Report, monitor_mode: bool
+    report: Report, monitor_mode: bool, selected_network: dict | None = None
 ) -> tuple[str, str] | None:
-    """Request a WPA/WPA2 personal key only for explicit monitor-mode analysis."""
-    if not monitor_mode:
-        report.write("Wi-Fi passphrase decryption skipped: monitor mode was not selected.")
+    """Request a key only for the selected protected AP; never guess or crack credentials."""
+    if not monitor_mode or selected_network is None:
+        report.write("Wi-Fi key decryption skipped: no protected AP was selected.")
+        return None
+    security = str(selected_network.get("security") or "").upper()
+    ssid = str(selected_network.get("ssid") or "")
+    if selected_network.get("is_open"):
+        report.write("Selected AP is open; WPA/WPA2 key is not required.")
+        return None
+    if "WPA" not in security or not ssid:
+        report.write(
+            f"Selected AP security={security or 'unknown'}; automatic decryption key input "
+            "is supported only for a named WPA/WPA2-Personal network."
+        )
         return None
     report.section("OPTIONAL WPA/WPA2 DECRYPTION")
-    if not yes_no("Есть пароль своей WPA/WPA2 Personal сети для попытки дешифрования кадров?"):
-        report.write("No Wi-Fi decryption key supplied.")
+    if not yes_no(
+        f"Есть пароль этой сети {ssid!r} для локальной попытки расшифровки захваченных кадров?"
+    ):
+        report.write(
+            "No Wi-Fi decryption key supplied; protected 802.11 DATA remains metadata-only."
+        )
         return None
     while True:
-        ssid = input("SSID своей Wi-Fi сети: ").strip()
         passphrase = getpass.getpass("WPA/WPA2 passphrase (ввод скрыт): ")
         try:
             validate_wifi_credentials(ssid, passphrase)
@@ -1820,11 +1873,68 @@ def prompt_wifi_credentials(
             )
             report.write(
                 "Decryption requires a captured four-way handshake and applicable data frames; "
-                "no forced reconnect or deauthentication is performed."
+                "no forced reconnect, deauthentication, credential guessing or cracking is performed."
             )
             return ssid, passphrase
         except ValueError as exc:
             print(f"Некорректные данные: {exc}")
+
+
+def connect_to_open_access_point(
+    report: Report, interface: str, network: dict
+) -> list[str]:
+    """Connect only to an operator-selected open AP after an explicit authorization check."""
+    if not network.get("is_open") or not network.get("ssid") or not network.get("bssid"):
+        report.write("Open-network association skipped: AP is protected, hidden or incomplete.")
+        return []
+    ssid = str(network["ssid"])
+    bssid = str(network["bssid"])
+    report.section("OPTIONAL OPEN WI-FI ASSOCIATION")
+    if not yes_no(
+        f"Подтверждаете, что сеть {ssid!r} ({bssid}) принадлежит вам "
+        "или у вас есть разрешение на её исследование?"
+    ):
+        report.write("Open Wi-Fi association and active checks declined by operator.")
+        return []
+    if not yes_no(
+        f"Подключить {interface} к выбранной открытой сети {ssid!r} "
+        "без пароля, чтобы получить локальную конфигурацию?"
+    ):
+        report.write("Operator chose passive Wi-Fi analysis only.")
+        return []
+    if not shutil.which("nmcli"):
+        report.write("Cannot associate with the open AP: NetworkManager/nmcli is unavailable.")
+        return []
+    report.stream_command(
+        "Refresh NetworkManager Wi-Fi scan cache",
+        ["nmcli", "device", "wifi", "rescan", "ifname", interface],
+        timeout=30,
+    )
+    rc = report.stream_command(
+        "Associate to operator-selected open AP",
+        [
+            "nmcli", "--wait", "30", "device", "wifi", "connect",
+            ssid, "bssid", bssid, "ifname", interface,
+        ],
+        timeout=35,
+        interrupt_on_timeout=True,
+        interrupt_grace_seconds=2,
+        terminate_grace_seconds=2,
+        kill_grace_seconds=1,
+    )
+    if rc:
+        report.write(
+            f"Connection to open AP failed (exit={rc}); no IP-range scan will be attempted."
+        )
+        return []
+    detected = detect_scopes(report, interface)
+    scopes = select_scopes(report, detected)
+    if not scopes:
+        report.write(
+            "Open AP association produced no eligible private/link-local IPv4 scope; "
+            "active host scanning remains disabled."
+        )
+    return scopes
 
 
 def merge_service_records(*record_sets: list[dict[str, Any]]) -> list[dict[str, Any]]:
