@@ -102,12 +102,7 @@ FIELD_RU = {
     "dhcp.type": "тип DHCP-сообщения",
     "dns.a": "IPv4-адрес в DNS-ответе",
     "dns.aaaa": "IPv6-адрес в DNS-ответе",
-    "llmnr.name": "имя в локальном запросе LLMNR",
     "nbns.name": "имя NetBIOS в локальной сети",
-    "ssdp.method": "метод SSDP/UPnP-запроса",
-    "ssdp.st": "цель SSDP поиска",
-    "ssdp.nt": "тип уведомления SSDP",
-    "ssdp.usn": "идентификатор UPnP-устройства",
     "ftp.request.command": "команда FTP без её аргументов",
     "ssh.protocol": "версия протокола SSH в баннере",
     "smb2.cmd": "тип команды SMB2",
@@ -163,10 +158,11 @@ def summarize_packet_activity(row: dict) -> str | None:
         answers = _safe_text(", ".join(row.get("dns_answers") or []), 180)
         suffix = f"; ответ: {answers}" if answers else ""
         return f"DNS: {source} запросил {name}{suffix}"
-    if row.get("llmnr_names") or row.get("nbns_names"):
-        names = row.get("llmnr_names") or row.get("nbns_names") or []
-        protocol = "LLMNR" if row.get("llmnr_names") else "NetBIOS"
-        return f"{protocol}: {source} запросил локальное имя {_safe_text(', '.join(names), 180)}"
+    stack = str(row.get("protocol_stack") or "").lower().split(":")
+    if "llmnr" in stack and row.get("dns_names"):
+        return f"LLMNR: {source} запросил локальное имя {_safe_text(', '.join(row['dns_names']), 180)}"
+    if row.get("nbns_names"):
+        return f"NetBIOS: {source} запросил локальное имя {_safe_text(', '.join(row['nbns_names']), 180)}"
     if row.get("dhcp_hostnames") or row.get("dhcp_message_types"):
         name = _safe_text(", ".join(row.get("dhcp_hostnames") or []), 100)
         kind = _safe_text(", ".join(row.get("dhcp_message_types") or []), 60)
@@ -179,10 +175,12 @@ def summarize_packet_activity(row: dict) -> str | None:
                  "11": "IOCTL", "14": "QUERY_INFO"}
         commands = [names.get(str(value), str(value)) for value in row["smb2_commands"]]
         return f"SMB2: {source} -> {destination}; операция {', '.join(commands)}"
-    if row.get("ssdp_methods") or row.get("ssdp_targets"):
-        method = _safe_text(", ".join(row.get("ssdp_methods") or ["SSDP"]), 60)
-        target = _safe_text(", ".join(row.get("ssdp_targets") or []), 160)
-        return f"UPnP/SSDP: {source} {method}; цель {target or '?'}"
+    if row.get("protocol") == "ssdp" or "ssdp" in str(row.get("protocol_stack") or "").lower().split(":"):
+        method = _safe_text(", ".join(row.get("http_methods") or []), 60)
+        target = _safe_text(", ".join(row.get("http_uris") or []), 100)
+        info = _safe_text(row.get("info") or "", 120)
+        observed = method or (info.split(" ", 1)[0] if info else "SSDP")
+        return f"UPnP/SSDP: {source} {observed} {target}".strip()
     if row.get("sip_methods"):
         return f"SIP: {source} -> {destination}; метод {_safe_text(', '.join(row['sip_methods']), 60)}"
     if row.get("tls_names"):
