@@ -111,7 +111,7 @@ def traffic_analysis_commands(
          [*base, "-Y", display_filter, "-q", "-z", "conv,udp"]),
         ("DNS-активность выбранного устройства",
          [*base, "-Y", f"({display_filter}) && dns",
-          "-T", "fields", "-E", "separator=\\t",
+          "-T", "fields", "-E", "separator=/t",
           "-e", "frame.time", "-e", "ip.src", "-e", "ip.dst",
           "-e", "dns.qry.name", "-e", "dns.a", "-e", "dns.aaaa"]),
         ("TLS SNI выбранного устройства",
