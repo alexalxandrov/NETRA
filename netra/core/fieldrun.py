@@ -1728,9 +1728,32 @@ def persist_scan_results(
                 f"{finding['evidence']} | {finding['recommendation']}"
             )
         result = store.record_nmap_results(target, kind, normalized, exit_code, started)
+        nse_count = 0
+        for host in records:
+            evidence_items = [
+                (None, item) for item in host.get("host_scripts", [])
+            ]
+            for service in host.get("services", []):
+                evidence_items.extend((service, item) for item in service.get("scripts", []))
+            for service, script in evidence_items:
+                script_id = script.get("id", "unknown-script")
+                port_label = (
+                    f"{service.get('protocol', 'tcp')}/{service.get('port')}"
+                    if service else "уровень узла"
+                )
+                store.record_finding(run_tag, host["address"], {
+                    "category": "nse",
+                    "severity": "info",
+                    "title": f"Результат Nmap NSE: {script_id}",
+                    "confidence": "Высокая для факта получения вывода; интерпретация зависит от содержимого сценария",
+                    "evidence": f"{host['address']} / {port_label}: {script.get('output', '')}",
+                    "recommendation": "Проверить вывод сценария и подтвердить значимые сведения независимым способом; сам запуск NSE не означает наличие уязвимости.",
+                })
+                nse_count += 1
         report.write(
             f"SQLite: сохранён результат {kind}: {result['hosts']} узлов, "
-            f"{result['services']} служб; изменений baseline={len(deltas)}."
+            f"{result['services']} служб, NSE-свидетельств={nse_count}; "
+            f"изменений baseline={len(deltas)}."
         )
     except Exception as exc:
         report.write(f"SQLite scan persistence error: {type(exc).__name__}: {exc}")
