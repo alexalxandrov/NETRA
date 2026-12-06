@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netra"
-version = "0.8.1"
+version = "0.9.0"
 description = "Terminal-first local network observatory and assessment archive"
 readme = "README.md"
 requires-python = ">=3.11"
