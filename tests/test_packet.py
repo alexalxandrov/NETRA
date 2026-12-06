@@ -226,18 +226,18 @@ def test_supported_tshark_registry_expands_protocol_metadata_without_secrets(mon
     from types import SimpleNamespace
     from netra.core.packet import FIELDS, get_supported_tshark_fields
 
-    rows = [f"F\\t{name}\\t{name}\\tFT_STRING" for name in FIELDS[:15]]
+    rows = [chr(9).join(("F", name, name, "FT_STRING")) for name in FIELDS[:15]]
     rows.extend([
-        "F\\tModbus function code\\tmodbus.func_code\\tFT_UINT8",
-        "F\\tMQTT client identifier\\tmqtt.clientid\\tFT_STRING",
-        "F\\tHTTP authorization\\thttp.authorization\\tFT_STRING",
-        "F\\tHTTP file data\\thttp.file_data\\tFT_BYTES",
-        "F\\tTLS private key\\ttls.private_key\\tFT_BYTES",
-        "F\\tUnknown protocol field\\tunknown_proto.field\\tFT_STRING",
+        chr(9).join(("F", "Modbus function code", "modbus.func_code", "FT_UINT8")),
+        chr(9).join(("F", "MQTT client identifier", "mqtt.clientid", "FT_STRING")),
+        chr(9).join(("F", "HTTP authorization", "http.authorization", "FT_STRING")),
+        chr(9).join(("F", "HTTP file data", "http.file_data", "FT_BYTES")),
+        chr(9).join(("F", "TLS private key", "tls.private_key", "FT_BYTES")),
+        chr(9).join(("F", "Unknown protocol field", "unknown_proto.field", "FT_STRING")),
     ])
     monkeypatch.setattr(
         "netra.core.packet.subprocess.run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="\\n".join(rows)),
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=chr(10).join(rows)),
     )
 
     selected = get_supported_tshark_fields()
@@ -259,6 +259,6 @@ def test_dynamic_protocol_fields_are_retained_in_decoded_metadata():
         "50000", "502", "", "",
         "3", "sensor-gateway-01",
     ]
-    row = parse_tshark_line("\\t".join(values), fields=fields)
+    row = parse_tshark_line(chr(9).join(values), fields=fields)
     assert row["decoded_fields"]["modbus.func_code"] == "3"
     assert row["decoded_fields"]["mqtt.clientid"] == "sensor-gateway-01"
