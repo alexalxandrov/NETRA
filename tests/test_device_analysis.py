@@ -63,10 +63,13 @@ def test_exposure_hypotheses_are_not_claimed_as_confirmed_vulnerabilities():
     assert "не подтверждена" in findings[0]["confidence"]
 
 
-def test_invalid_or_unscanned_ip_is_rejected():
-    with pytest.raises(ValueError):
-        choose_analysis_targets(
-            ["192.168.1.2"],
-            lambda prompt: True,
-            lambda prompt: next(iter(["192.168.1.200", "192.168.1.2"])),
-        )
+def test_unscanned_ip_is_rejected_then_operator_can_select_valid_host(capsys):
+    answers = iter(["192.168.1.200", "192.168.1.2"])
+    selected, focused = choose_analysis_targets(
+        ["192.168.1.2"],
+        lambda prompt: True,
+        lambda prompt: next(answers),
+    )
+    assert selected == ["192.168.1.2"]
+    assert focused is True
+    assert "не найден" in capsys.readouterr().out
