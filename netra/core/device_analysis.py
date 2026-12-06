@@ -76,10 +76,18 @@ def target_scan_command(address: str) -> list[str]:
     ]
 
 
-def traffic_analysis_commands(pcap: str, address: str) -> list[tuple[str, list[str]]]:
+def traffic_analysis_commands(
+    pcap: str, address: str, tls_keylog: str | None = None
+) -> list[tuple[str, list[str]]]:
     """Commands that analyze all captured packets involving the selected IP."""
     display_filter = packet_display_filter(address)
-    base = ["tshark", "-n", "-r", pcap]
+    base = ["tshark", "-n"]
+    if tls_keylog:
+        base.extend([
+            "-o", f"tls.keylog_file:{tls_keylog}",
+            "-o", "tcp.desegment_tcp_streams:TRUE",
+        ])
+    base.extend(["-r", pcap])
     fields = [
         "-T", "fields", "-E", "header=y", "-E", "separator=/t",
         "-E", "quote=d", "-E", "occurrence=a",
