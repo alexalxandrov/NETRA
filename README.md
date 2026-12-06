@@ -1,4 +1,4 @@
-# NETRA 0.9.1
+# NETRA 0.9.2
 
 NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-native network capture, DPI and authorized local-network assessment console for Kali Linux and Debian. Device inventory, scan coverage, traffic summaries and findings are visualized directly in the terminal; NETRA does not generate HTML or require a browser.
 
@@ -15,12 +15,13 @@ Before starting the capture, NETRA explicitly asks the operator to set:
 1. **Results directory** — an absolute path. NETRA does not silently choose a home-directory folder.
 2. **Capture interface** — NETRA prefers the interface that carries the default route. Known VPN/tunnel/container interfaces are not auto-selected; if routing is ambiguous or only a virtual interface is available, the operator chooses from the displayed interfaces.
 3. **Capture duration** — choose a finite duration (1 minute to 1 year) or unlimited capture until Ctrl+C. Unlimited capture has no NETRA wall-clock timeout.
-4. **Capture mode** — managed mode or Wi-Fi monitor mode when the selected adapter and required tools support it.
-5. **Local scan scopes** — NETRA automatically enumerates every bounded private/link-local IPv4 subnet on the selected interface. Subnets larger than 4096 addresses are excluded. Active checks still require explicit approval.
-6. **Optional decryption keys** — an operator-provided TLS key-log file and, in monitor mode, an optional WPA/WPA2 Personal SSID/passphrase entered without echo.
-7. **Capture start** — an explicit yes/no answer.
-8. **Active network assessment** — an explicit yes/no answer for all detected local scopes.
-9. **Asset selection** — after discovery and the fast TCP inventory, NETRA prints a numbered device table with IP, hostname, MAC/vendor when available, and open services. Select every discovered host with `ALL`, multiple hosts with values such as `1,3,5`, a range such as `2-6`, or `NONE` to keep only the fast inventory. No arbitrary IP can be added; every selectable address came from the current approved discovery results.
+4. **Capture mode** — managed mode or Wi-Fi monitor mode when the selected adapter and required tools support it. A disconnected Wi-Fi adapter without an IP address is still selectable for monitor mode.
+5. **Local scan scopes** — in managed mode NETRA enumerates bounded private/link-local IPv4 subnets on the selected interface. In monitor mode it does not invent or auto-select an IP subnet: the scan scope remains empty until a selected open AP is explicitly joined and DHCP/network configuration succeeds. Subnets larger than 4096 addresses are excluded.
+6. **Optional decryption keys** — an operator-provided TLS key-log file and, after selecting a captured WPA/WPA2-Personal AP, an optional passphrase entered without echo. Credentials are never written to the report or SQLite.
+7. **Capture start** — an explicit yes/no answer. A finite duration is enforced by the process supervisor; monitor-mode surveys receive the exact requested duration, followed by a short interrupt/terminate/kill escalation if the capture process ignores shutdown.
+8. **Monitor-mode AP selection** — after a passive Wi-Fi survey NETRA prints the observed SSID/BSSID/channel/signal/security/client inventory. Choose one AP to focus offline DPI, or `0` to keep a passive multi-AP survey. A selected protected AP is not joined and does not trigger IP/subnet scans; without a valid key and captured handshake, protected data remains encrypted. A selected open AP can be joined only after two explicit confirmations (authorization and association). Only after successful association does NETRA discover an assigned local scope and ask separately before active host inventory.
+9. **Active network assessment** — an explicit yes/no answer for each discovered local scope.
+10. **Asset selection** — after discovery and the fast TCP inventory, NETRA prints a numbered device table with IP, hostname, MAC/vendor when available, and open services. Select every discovered host with `ALL`, multiple hosts with values such as `1,3,5`, a range such as `2-6`, or `NONE` to keep only the fast inventory. No arbitrary IP can be added; every selectable address came from the current approved discovery results.
 10. **Full port profile** — every selected host receives a full TCP 1–65535 inventory. Choose full UDP 1–65535 or UDP top-100 for the same selected host set. Selecting `ALL` applies the chosen profile to every discovered host.
 11. **Optional operations** — each long-running operation is offered separately and requires an explicit yes/no answer: Metasploit auxiliary version checks, Nmap safe NSE, Nikto, local host audit, full TCP sweep, UDP sweep and verbose packet dissection.
 12. **Missing tool installation** — an explicit yes/no answer before installing all missing recommended diagnostic packages.
@@ -37,6 +38,18 @@ Each successful run directory contains only:
 The visual interface is rendered in the live terminal and is not saved as a separate file. No HTML, browser dashboard, JSON inventory or debug sidecar is generated in the session directory. Nmap XML is parsed in memory and its structured evidence is included in the report. Temporary working files are created only under the system temporary directory and removed after use.
 
 The session directory is created under the results directory explicitly supplied during interactive setup. Packet captures and reports can contain sensitive network information.
+
+## Wi-Fi monitor mode and application activity
+
+Monitor mode is a passive RF survey first. It lists access points observed during the time-limited capture and allows the operator to focus the saved PCAPNG on a selected BSSID. It does not require the adapter to have an IPv4 address or be associated with a network.
+
+For an open AP, association is optional and requires explicit confirmation that the operator owns the network or has permission to assess it. NETRA then requests a separate confirmation before joining. A successful join may provide an IPv4 scope for the normal explicitly approved host inventory. If joining fails or DHCP does not provide an eligible scope, NETRA does not substitute a guessed subnet.
+
+For a protected AP, NETRA stays passive. If the operator supplies the correct WPA/WPA2-Personal key and the capture contains the necessary four-way handshake and relevant frames, TShark may decrypt the selected BSSID offline. NETRA does not perform deauthentication, forced reconnects, password guessing or cracking. WPA-Enterprise is not handled by the Personal-key prompt.
+
+Application activity summaries are produced during packet indexing even when full per-frame detail is disabled. They can describe visible DNS lookups, unencrypted HTTP methods/paths, TLS SNI/ALPN, DHCP hostnames/message types, LLMNR/NetBIOS lookups, SSDP/UPnP discovery, and selected FTP/SMB2/SIP metadata. HTTP query strings are omitted from activity summaries. The original PCAPNG remains the source evidence.
+
+An open Wi-Fi network is not the same as unencrypted application traffic. HTTPS/TLS and QUIC application contents remain encrypted even on an open AP. Without the appropriate session keys, NETRA can show endpoints, timing, sizes, DNS and visible handshake metadata, but it cannot reconstruct private page contents or application messages. A generic `data` dissector result is not treated as proof of malicious traffic.
 
 ## Persistent SQLite evidence archive
 
@@ -148,6 +161,18 @@ Run the terminal inventory and selection tests only:
 Run the terminal intelligence screen tests only:
 
     python -m pytest -q tests/test_terminal_ui.py
+
+Run Wi-Fi AP parsing and selection tests:
+
+    python -m pytest -q tests/test_wifi.py tests/test_monitor_capture.py
+
+Run application-activity explanation tests:
+
+    python -m pytest -q tests/test_activity.py
+
+Run the enforced capture-deadline test:
+
+    python -m pytest -q tests/test_capture_timeout.py
 
 Run syntax compilation and package build checks:
 
