@@ -9,19 +9,16 @@ import tempfile
 from urllib.parse import quote
 
 
-def wifi_wpa_options(ssid: str, passphrase: str) -> list[str]:
-    """Build TShark WPA-Personal options after strict input validation."""
+def validate_wifi_credentials(ssid: str, passphrase: str) -> None:
+    """Validate WPA/WPA2 Personal inputs without returning or formatting secrets."""
     if not ssid or len(ssid.encode("utf-8")) > 32:
         raise ValueError("SSID must contain 1–32 UTF-8 bytes")
     if not 8 <= len(passphrase) <= 63:
         raise ValueError("WPA/WPA2 passphrase must contain 8–63 characters")
     if any(ord(char) < 32 or ord(char) == 127 for char in ssid + passphrase):
         raise ValueError("SSID/passphrase cannot contain control characters")
-    encoded = f"{quote(passphrase, safe='')}:{quote(ssid, safe='')}"
-    return [
-        "-o", "wlan.enable_decryption:TRUE",
-        "-o", f'uat:80211_keys:"wpa-pwd","{encoded}"',
-    ]
+
+
 
 
 class TsharkDecryptionProfile:
@@ -36,7 +33,7 @@ class TsharkDecryptionProfile:
         if self.wifi_credentials is None:
             return self
         ssid, passphrase = self.wifi_credentials
-        wifi_wpa_options(ssid, passphrase)  # validate before writing the private profile
+        validate_wifi_credentials(ssid, passphrase)  # validate before deriving the private PSK
         self._temporary = tempfile.TemporaryDirectory(prefix="netra-wireshark-")
         root = Path(self._temporary.name)
         config = root / "wireshark" / "profiles" / "NETRA"
