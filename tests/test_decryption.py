@@ -4,16 +4,12 @@ from netra.core.decryption import (
     TsharkDecryptionProfile,
     redact_tshark_command,
     tshark_decryption_options,
-    wifi_wpa_options,
+    validate_wifi_credentials,
 )
 
 
-def test_wpa_options_enable_decryption_and_uri_escape_delimiters():
-    options = wifi_wpa_options("Lab: Network", "strong:key%phrase")
-    assert options[:2] == ["-o", "wlan.enable_decryption:TRUE"]
-    assert "%3A" in options[3]
-    assert "%25" in options[3]
-    assert ":Lab%3A%20Network" in options[3]
+def test_wifi_credentials_are_validated_without_formatting_the_secret():
+    assert validate_wifi_credentials("Lab: Network", "strong:key%phrase") is None
 
 
 @pytest.mark.parametrize(
@@ -22,7 +18,7 @@ def test_wpa_options_enable_decryption_and_uri_escape_delimiters():
 )
 def test_wpa_options_reject_invalid_credentials(ssid, passphrase):
     with pytest.raises(ValueError):
-        wifi_wpa_options(ssid, passphrase)
+        validate_wifi_credentials(ssid, passphrase)
 
 
 def test_tshark_decryption_options_accept_keylog_and_wifi_credentials(tmp_path):
