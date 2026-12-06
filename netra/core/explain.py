@@ -315,7 +315,12 @@ def explain_packet(row: dict) -> str:
     if row.get("stream_id") not in (None, ""):
         pieces.append(f"номер потока: {row['stream_id']}")
     if row.get("info"):
-        pieces.append("сводка dissector: " + str(row["info"]).replace("\n", " ")[:700])
+        info_text = " ".join(str(row["info"]).replace("\r", " ").replace("\n", " ").split())
+        if row.get("http_methods") and "?" in info_text:
+            info_text = info_text.split("?", 1)[0] + " [query omitted]"
+        if row.get("ftp_commands"):
+            info_text = "FTP command metadata; arguments omitted"
+        pieces.append("сводка dissector: " + info_text[:700])
     raw_fields = row.get("decoded_fields") or {}
     if isinstance(raw_fields, dict):
         extra_lines = []
