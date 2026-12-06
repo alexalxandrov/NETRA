@@ -2411,6 +2411,8 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             findings=[*traffic_findings, *device_findings],
             selected_hosts=report.selected_hosts,
             scan_coverage=report.scan_coverage,
+            wifi_networks=report.wifi_networks,
+            selected_wifi=selected_wifi,
         )
         report.write(
             "Terminal intelligence overview rendered: "
