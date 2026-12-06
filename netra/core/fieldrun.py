@@ -1518,6 +1518,17 @@ def run_field_session(report: Report, output_dir: Path) -> int:
     report.write("TLS key log: предоставлен оператором" if tls_keylog else "TLS key log: не предоставлен")
     local_diagnostics(report, interface)
 
+    available_bytes = shutil.disk_usage(output_dir).free
+    report.write(
+        f"Свободное место перед захватом: {available_bytes:,} байт; "
+        f"резерв безопасности: {MIN_CAPTURE_FREE_BYTES:,} байт."
+    )
+    if available_bytes < MIN_CAPTURE_FREE_BYTES:
+        report.write("FATAL: свободного места меньше резерва безопасности; захват не начат.")
+        if store is not None:
+            store.finish_assessment(run_tag, "insufficient_disk_space")
+        return 4
+
     if not yes_no(
         f"Начать захват на {interface}"
         + (f" на {duration_minutes} минут?" if duration_minutes is not None else " без ограничения времени?")
@@ -1648,7 +1659,14 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         supplemental_services(report, analysis_records)
         nikto_checks(report, analysis_records)
         local_audit(report)
-        extended_records = extended_scans(report, device_targets if focused_mode else hosts)
+        if focused_mode:
+            report.write(
+                "Дополнительные full TCP/UDP sweep пропущены: для выбранных устройств "
+                "они уже выполнены на полном TCP-диапазоне и UDP top-100."
+            )
+            extended_records = []
+        else:
+            extended_records = extended_scans(report, hosts)
         if extended_records:
             persist_scan_results(
                 report, store, run_tag,
