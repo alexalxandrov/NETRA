@@ -86,7 +86,7 @@ class Report:
         self,
         proc: subprocess.Popen,
         label: str,
-        timeout: int,
+        timeout: int | None,
         *,
         interrupt_on_timeout: bool = False,
         capture: bool = False,
@@ -112,7 +112,7 @@ class Report:
         timed_out = False
         termination_stage = 0
         termination_deadline = 0.0
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout if timeout is not None else None
 
         print(f"\n[TOOL OUTPUT] {label}")
         if hide_machine_stdout:
@@ -121,7 +121,7 @@ class Report:
         try:
             while selector.get_map():
                 now = time.monotonic()
-                if termination_stage == 0 and now >= deadline and proc.poll() is None:
+                if termination_stage == 0 and deadline is not None and now >= deadline and proc.poll() is None:
                     timed_out = True
                     termination_stage = 1
                     self._signal_group(proc, signal.SIGINT if interrupt_on_timeout else signal.SIGTERM)
@@ -136,12 +136,20 @@ class Report:
                     termination_deadline = now + 5
 
                 wait_for = 0.2
-                if termination_stage == 0:
+                if termination_stage == 0 and deadline is not None:
                     wait_for = min(wait_for, max(0.01, deadline - now))
                 elif termination_stage in {1, 2}:
                     wait_for = min(wait_for, max(0.01, termination_deadline - now))
 
-                for key, _ in selector.select(wait_for):
+                try:
+                    selected_events = selector.select(wait_for)
+                except KeyboardInterrupt:
+                    self.write("[OPERATOR] Ctrl+C received; asking child process to stop gracefully.")
+                    self._signal_group(proc, signal.SIGINT)
+                    termination_stage = 1
+                    termination_deadline = time.monotonic() + 20
+                    selected_events = []
+                for key, _ in selected_events:
                     channel = key.data
                     try:
                         chunk = os.read(key.fd, 8192)
@@ -184,6 +192,8 @@ class Report:
             selector.close()
 
         rc = proc.wait()
+        if rc == -signal.SIGINT and not timed_out:
+            rc = 0
         if timed_out and interrupt_on_timeout and rc == -signal.SIGINT:
             rc = 0
         elif timed_out and rc == 0:
@@ -205,7 +215,7 @@ class Report:
         return rc, stdout, stderr, timed_out
 
     def stream_command(
-        self, label: str, command: list[str], timeout: int = 300,
+        self, label: str, command: list[str], timeout: int | None = 300,
         *, interrupt_on_timeout: bool = False,
     ) -> int:
         self.write(f"\n[COMMAND] {label}")
@@ -606,14 +616,21 @@ def local_diagnostics(report: Report, interface: str) -> None:
         report.write(resolv.read_text(encoding="utf-8", errors="replace"))
 
 
-def capture_network(report: Report, interface: str, seconds: int, pcap: Path) -> int:
+def capture_network(report: Report, interface: str, seconds: int | None, pcap: Path) -> int:
     report.section("PHASE 1 — TRAFFIC CAPTURE")
-    command = ["tshark", "-n", "-i", interface, "-a", f"duration:{seconds}", "-w", str(pcap)]
-    print(f"Capture: {interface} for {seconds // 60} minute(s)")
-    return report.stream_command("TShark live capture", command, timeout=seconds + 60)
+    command = ["tshark", "-n", "-i", interface]
+    if seconds is not None:
+        command.extend(["-a", f"duration:{seconds}"])
+        timeout = seconds + 60
+        print(f"Capture: {interface} for {seconds // 60} minute(s)")
+    else:
+        timeout = None
+        print(f"Capture: {interface} until Ctrl+C (no artificial runtime limit)")
+    command.extend(["-w", str(pcap)])
+    return report.stream_command("TShark live capture", command, timeout=timeout)
 
 
-def capture_monitor(report: Report, interface: str, seconds: int, pcap: Path) -> int:
+def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: Path) -> int:
     if not shutil.which("airmon-ng") or not shutil.which("airodump-ng"):
         report.write("Monitor mode unavailable: install aircrack-ng.")
         return 127
@@ -647,7 +664,7 @@ def capture_monitor(report: Report, interface: str, seconds: int, pcap: Path) ->
                 "airodump-ng", "--band", "abg", "--write", str(prefix),
                 "--output-format", "pcap,csv,netxml", "--write-interval", "5", monitor_if,
             ]),
-            timeout=seconds + 45,
+            timeout=seconds + 45 if seconds is not None else None,
             interrupt_on_timeout=True,
         )
         for path in sorted(work.glob("survey-*.csv")):
