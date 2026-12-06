@@ -18,7 +18,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from .toolbox import TOOL_CATALOG
 from .capture_index import index_capture
@@ -36,7 +36,7 @@ from .device_analysis import (
 from .terminal_ui import render_terminal_overview
 from .wifi import parse_airodump_csv, select_captured_network
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
