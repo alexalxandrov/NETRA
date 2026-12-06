@@ -226,7 +226,7 @@ The dissector layer cannot decrypt WPA/WPA2/WPA3, TLS or QUIC by itself. WPA ana
 
 ### Offline analysis — no Ollama, no cloud, no external AI
 
-NETRA does not connect to Ollama, cloud AI APIs, hosted inference, or external analysis services. All interpretation runs locally through Wireshark/TShark dissectors, protocol-specific parsers, deterministic classification rules, local vendor databases, Nmap/Metasploit results and run-scoped SQLite correlation.
+NETRA does not connect to Ollama, cloud AI APIs, hosted inference, or external analysis services. This 0.9.3 build does not invoke a neural model; interpretation runs locally through Wireshark/TShark dissectors, protocol-specific parsers, deterministic classification rules, local vendor databases, Nmap/Metasploit results and run-scoped SQLite correlation.
 
 The analysis engine must distinguish:
 - **Observed fact** — a field decoded from a captured frame, an AP/client observation, a local OUI record, or a scanner result.
