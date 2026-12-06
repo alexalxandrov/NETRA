@@ -259,7 +259,7 @@ class Report:
                     self.write("[OPERATOR] Ctrl+C received; asking child process to stop gracefully.")
                     self._signal_group(proc, signal.SIGINT)
                     termination_stage = 1
-                    termination_deadline = time.monotonic() + 20
+                    termination_deadline = time.monotonic() + interrupt_grace_seconds
                     selected_events = []
                 for key, _ in selected_events:
                     channel = key.data
