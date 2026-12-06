@@ -130,7 +130,7 @@ def test_parser_extracts_extended_transport_http_tls_and_wifi_fields():
         "radiotap.dbm_antsignal": "-51",
         "radiotap.channel.freq": "5180",
     })
-    row = parse_tshark_line("\\t".join(values + [extra[name] for name in EXTRA_FIELDS]))
+    row = parse_tshark_line("\t".join(values + [extra[name] for name in EXTRA_FIELDS]))
 
     assert row["stream_id"] == "7"
     assert row["tcp_flags"] == "0x0018"
