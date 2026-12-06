@@ -219,3 +219,46 @@ def test_llmnr_activity_uses_dns_query_metadata():
     })
     assert "LLMNR" in activity
     assert "printer.local" in activity
+
+
+
+def test_supported_tshark_registry_expands_protocol_metadata_without_secrets(monkeypatch):
+    from types import SimpleNamespace
+    from netra.core.packet import FIELDS, get_supported_tshark_fields
+
+    rows = [f"F\\t{name}\\t{name}\\tFT_STRING" for name in FIELDS[:15]]
+    rows.extend([
+        "F\\tModbus function code\\tmodbus.func_code\\tFT_UINT8",
+        "F\\tMQTT client identifier\\tmqtt.clientid\\tFT_STRING",
+        "F\\tHTTP authorization\\thttp.authorization\\tFT_STRING",
+        "F\\tHTTP file data\\thttp.file_data\\tFT_BYTES",
+        "F\\tTLS private key\\ttls.private_key\\tFT_BYTES",
+        "F\\tUnknown protocol field\\tunknown_proto.field\\tFT_STRING",
+    ])
+    monkeypatch.setattr(
+        "netra.core.packet.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="\\n".join(rows)),
+    )
+
+    selected = get_supported_tshark_fields()
+    assert "modbus.func_code" in selected
+    assert "mqtt.clientid" in selected
+    assert "http.authorization" not in selected
+    assert "http.file_data" not in selected
+    assert "tls.private_key" not in selected
+    assert "unknown_proto.field" not in selected
+
+
+def test_dynamic_protocol_fields_are_retained_in_decoded_metadata():
+    from netra.core.packet import FIELDS, parse_tshark_line
+
+    fields = list(FIELDS[:15]) + ["modbus.func_code", "mqtt.clientid"]
+    values = [
+        "7", "1767225600.0", "", "", "192.0.2.10", "192.0.2.20",
+        "", "", "eth:ip:tcp:modbus", "80", "Read Holding Registers",
+        "50000", "502", "", "",
+        "3", "sensor-gateway-01",
+    ]
+    row = parse_tshark_line("\\t".join(values), fields=fields)
+    assert row["decoded_fields"]["modbus.func_code"] == "3"
+    assert row["decoded_fields"]["mqtt.clientid"] == "sensor-gateway-01"
