@@ -59,6 +59,10 @@ def classify_packet(row: dict) -> str:
         return "services"
     if protocol == "ssh" or 22 in ports:
         return "secure"
+    # TShark's generic "data" dissector means the payload was not identified;
+    # it does not establish that the bytes are encrypted or malicious.
+    if protocol == "data" or "data" in stack:
+        return "unclassified_payload"
     if protocol in {"tcp", "udp"}:
         return "transport"
     return "normal"
