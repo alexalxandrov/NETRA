@@ -83,3 +83,14 @@ def test_packet_triage_uses_protocol_stack_and_well_known_ports():
     assert classify_packet({"protocol": "tcp", "src_port": 23}) == "plaintext"
     assert classify_packet({"protocol": "tcp", "dst_port": 445}) == "services"
     assert classify_packet({"protocol": "tcp", "info": "TCP Retransmission"}) == "warning"
+
+
+def test_parser_extracts_dns_and_tls_metadata_columns():
+    values = [
+        "12", "1767225600.0", "", "", "192.0.2.1", "198.51.100.1",
+        "", "", "ip:udp:dns", "80", "Standard query", "", "", "53000", "53",
+        "", "", "", "", "example.org,cdn.example.org", "www.example.org",
+    ]
+    row = parse_tshark_line("\t".join(values))
+    assert row["dns_names"] == ["example.org", "cdn.example.org"]
+    assert row["tls_names"] == ["www.example.org"]
