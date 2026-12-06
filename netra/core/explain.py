@@ -61,6 +61,38 @@ PROTOCOL_RU = {
     "ssdp": "SSDP — обнаружение UPnP-устройств",
 }
 
+FIELD_RU = {
+    "tcp.stream": "идентификатор потока TCP",
+    "udp.stream": "идентификатор потока UDP",
+    "tcp.flags": "управляющие флаги TCP",
+    "tcp.window_size_value": "объявленный размер окна TCP",
+    "tcp.len": "длина полезных данных TCP",
+    "udp.length": "длина UDP-дейтаграммы",
+    "ip.ttl": "время жизни пакета IPv4",
+    "ipv6.hlim": "лимит переходов IPv6",
+    "arp.opcode": "код операции ARP",
+    "dns.qry.type": "тип DNS-записи в запросе",
+    "dns.flags.rcode": "код результата DNS-ответа",
+    "tls.record.version": "версия протокола в TLS record",
+    "tls.handshake.type": "тип сообщения TLS handshake",
+    "http.host": "имя веб-хоста из HTTP",
+    "http.request.method": "метод HTTP-запроса",
+    "http.request.uri": "путь/URI HTTP-запроса",
+    "http.response.code": "код HTTP-ответа",
+    "quic.version": "версия QUIC",
+    "icmp.type": "тип сообщения ICMP",
+    "icmpv6.type": "тип сообщения ICMPv6",
+    "wlan.sa": "MAC-адрес отправителя кадра Wi-Fi",
+    "wlan.da": "MAC-адрес получателя кадра Wi-Fi",
+    "wlan.bssid": "BSSID точки доступа Wi-Fi",
+    "wlan.fc.type_subtype": "тип и подтип кадра IEEE 802.11",
+    "wlan.fc.protected": "признак защищённого кадра Wi-Fi",
+    "wlan.seq": "номер последовательности кадра Wi-Fi",
+    "radiotap.dbm_antsignal": "уровень принятого радиосигнала",
+    "radiotap.channel.freq": "частота радиоканала",
+    "eapol.type": "тип сообщения EAPOL",
+}
+
 CLASS_RU = {
     "critical": "критические признаки повреждения/ошибки; требуется проверка кадра",
     "warning": "транспортное предупреждение; само по себе не означает атаку",
@@ -117,6 +149,12 @@ def explain_packet(row: dict) -> str:
     ]
     if layers:
         pieces.append("стек протоколов: " + " → ".join(layers))
+    if row.get("arp_src_ip") or row.get("arp_dst_ip"):
+        pieces.append(
+            "ARP: "
+            f"источник={row.get('arp_src_ip') or '?'} / {row.get('arp_src_mac') or '?'}; "
+            f"назначение={row.get('arp_dst_ip') or '?'} / {row.get('arp_dst_mac') or '?'}"
+        )
     if row.get("dns_names"):
         pieces.append("DNS-имена: " + ", ".join(map(str, row["dns_names"])))
     if row.get("tls_names"):
@@ -173,4 +211,15 @@ def explain_packet(row: dict) -> str:
         pieces.append(f"номер потока: {row['stream_id']}")
     if row.get("info"):
         pieces.append("сводка dissector: " + str(row["info"]).replace("\n", " ")[:700])
+    raw_fields = row.get("decoded_fields") or {}
+    if isinstance(raw_fields, dict):
+        extra_lines = []
+        for field_name, field_value in raw_fields.items():
+            if field_value in (None, ""):
+                continue
+            label = FIELD_RU.get(str(field_name), "дополнительное поле dissector без словаря")
+            values = str(field_value).replace("\n", " ").replace("\r", " ")
+            extra_lines.append(f"{label} [{field_name}] = {values[:500]}")
+        if extra_lines:
+            pieces.append("ПОЛЯ DISSECTOR: " + " ; ".join(extra_lines))
     return " | ".join(pieces)
