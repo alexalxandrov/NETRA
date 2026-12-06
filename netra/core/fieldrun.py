@@ -1288,13 +1288,22 @@ def persist_findings(report: Report, store: Store | None, run_tag: str, records:
     return findings
 
 def run_field_session(report: Report, output_dir: Path) -> int:
-    """Run NETRA after every operator-configurable session value is entered."""
+    """Run capture, evidence indexing, active inventory and deterministic assessment."""
     pcap = output_dir / "traffic_capture.pcapng"
+    run_tag = dt.datetime.now().astimezone().strftime("%Y%m%dT%H%M%S_%f")
     report.section("NETRA FIELD SESSION")
     report.write(f"Version: {VERSION}")
+    report.write(f"Run tag: {run_tag}")
     report.write(f"Started: {dt.datetime.now().astimezone().isoformat()}")
     report.write(f"Output directory: {output_dir}")
-    report.write("Artifact contract: exactly report.txt + traffic_capture.pcapng.")
+    report.write("Output contract: report.txt + traffic_capture.pcapng; SQLite archive is stored outside the session folder.")
+
+    try:
+        store: Store | None = Store()
+        report.write(f"SQLite evidence archive: {store.path}")
+    except Exception as exc:
+        store = None
+        report.write(f"SQLite archive unavailable: {type(exc).__name__}: {exc}")
 
     missing = package_inventory(report)
     offer_install(report, missing)
@@ -1303,83 +1312,143 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         return 2
 
     interface, is_wireless = select_interface(report)
-    duration_minutes = prompt_integer("Длительность захвата в минутах", 1, 1440)
+    timed_capture = yes_no("Ограничить захват по времени?")
+    duration_minutes = (
+        prompt_integer("Длительность захвата в минутах", 1, 525600)
+        if timed_capture else None
+    )
     monitor = select_capture_mode(interface, is_wireless)
     detected_scopes = detect_scopes(report, interface)
     scopes = select_scopes(report, detected_scopes)
+    tls_keylog = prompt_tls_keylog(report)
 
-    report.write("SESSION CONFIGURATION — OPERATOR-SELECTED")
-    report.write(f"Interface: {interface}")
-    report.write(f"Capture duration: {duration_minutes} minute(s)")
-    report.write(f"Capture mode: {'monitor' if monitor else 'managed'}")
-    report.write("Selected scan scopes: " + (", ".join(scopes) if scopes else "none"))
+    report.write("SESSION CONFIGURATION")
+    report.write(f"Интерфейс: {interface}")
+    report.write(
+        f"Ограничение времени: {duration_minutes} мин."
+        if duration_minutes is not None
+        else "Ограничение времени: отсутствует; остановка оператором через Ctrl+C."
+    )
+    report.write(f"Режим захвата: {'Wi-Fi monitor' if monitor else 'managed'}")
+    report.write("Автоматически обнаруженные локальные подсети: " + (", ".join(scopes) if scopes else "нет"))
+    report.write("TLS key log: предоставлен оператором" if tls_keylog else "TLS key log: не предоставлен")
     local_diagnostics(report, interface)
 
-    if not yes_no(f"Начать захват на {interface} на {duration_minutes} минут?"):
+    if not yes_no(
+        f"Начать захват на {interface}"
+        + (f" на {duration_minutes} минут?" if duration_minutes is not None else " без ограничения времени?")
+    ):
         report.write("Capture declined; no PCAPNG was produced.")
         return 0
 
-    if monitor:
-        capture_rc = capture_monitor(report, interface, duration_minutes * 60, pcap)
-    else:
-        capture_rc = capture_network(report, interface, duration_minutes * 60, pcap)
+    if store is not None:
+        try:
+            store.start_assessment(run_tag, interface, scopes, str(pcap))
+            store.event("capture", f"started on {interface}", details=run_tag)
+        except Exception as exc:
+            report.write(f"SQLite assessment start error: {type(exc).__name__}: {exc}")
+
+    seconds = duration_minutes * 60 if duration_minutes is not None else None
+    capture_rc = (
+        capture_monitor(report, interface, seconds, pcap)
+        if monitor else capture_network(report, interface, seconds, pcap)
+    )
     if not pcap.exists() or pcap.stat().st_size < 64:
         report.write(f"FATAL: capture did not produce a valid PCAPNG (exit={capture_rc}).")
+        if store is not None:
+            store.finish_assessment(run_tag, "capture_failed")
         return 3
 
+    report.write(f"Capture stopped; exit={capture_rc}; PCAPNG size={pcap.stat().st_size} bytes.")
     analyze_capture(report, pcap)
+
+    packet_summary: dict[str, Any] = {}
+    if store is not None:
+        try:
+            index_rc, packet_summary = index_capture(pcap, store, report, tls_keylog=tls_keylog)
+            report.write(f"Полная индексация PCAPNG завершена, код TShark: {index_rc}.")
+            if index_rc == 0:
+                traffic_findings = findings_from_packet_summary(packet_summary)
+                render_intelligence(report, packet_summary, traffic_findings)
+                for finding in traffic_findings:
+                    try:
+                        store.record_finding(run_tag, "network", finding)
+                    except Exception as exc:
+                        report.write(f"SQLite finding persistence error: {type(exc).__name__}: {exc}")
+            else:
+                report.write("ПРЕДУПРЕЖДЕНИЕ: TShark не подтвердил полную индексацию захвата.")
+        except Exception as exc:
+            report.write(f"PCAPNG indexing failed: {type(exc).__name__}: {exc}")
+    else:
+        report.write("SQLite недоступна: потоковая индексация и долговременное хранение метаданных пропущены.")
+
     report.section("ACTIVE LOCAL NETWORK ASSESSMENT")
-    report.write("Operator-selected scope(s): " + (", ".join(scopes) if scopes else "none"))
+    report.write("Local scope(s): " + (", ".join(scopes) if scopes else "none"))
     hosts: list[str] = []
     records: list[dict[str, Any]] = []
+    focused_mode = False
+    device_targets: list[str] = []
+
     if not scopes:
-        report.write("Active checks skipped: the operator selected no scan scopes.")
+        report.write("Active checks skipped: no bounded local subnet was detected.")
     elif not shutil.which("nmap"):
         report.write("Active checks unavailable: Nmap is not installed.")
-    elif not yes_no("Разрешить активную проверку выбранных локальных подсетей?"):
+    elif not yes_no("Разрешить активную инвентаризацию обнаруженных локальных подсетей?"):
         report.write("Operator declined active checks.")
     else:
         hosts = discover_hosts(report, scopes, interface)
         records = quick_port_scan(report, hosts)
         potential_entry_points(report, records)
+        persist_scan_results(report, store, run_tag, ", ".join(scopes), "fast-tcp-top-100", records, 0)
 
-        # Optional focused assessment: blank IP deliberately means every discovered host.
         device_targets, focused_mode = choose_analysis_targets(hosts, yes_no)
+        analysis_records = records
         if focused_mode and device_targets:
             report.section("FOCUSED DEVICE ANALYSIS")
-            report.write("Selected device target(s): " + ", ".join(device_targets))
+            report.write("Устройства для углублённого исследования: " + ", ".join(device_targets))
             deep_command = [
                 "nmap", "-n", "-Pn", "-p-", "-sV", "--version-light", "--reason",
-                "-T3", "--max-retries", "2", "--host-timeout", "30m",
-                "-oX", "-", *device_targets,
+                "-O", "--osscan-guess", "-T3", "--max-retries", "2",
+                "--host-timeout", "30m", "-oX", "-", *device_targets,
             ]
             deep_rc, deep_xml, _ = report.capture_command(
-                "Comprehensive TCP service inventory for selected device(s)",
+                "Полная TCP-инвентаризация портов 1–65535 выбранных устройств",
                 deep_command, timeout=max(1800, 1800 * len(device_targets)),
             )
             deep_records = parse_nmap_xml(deep_xml)
-            report.write(
-                f"Focused full TCP scan exit={deep_rc}; hosts returned={len(deep_records)}"
+            report.write(f"Полный TCP sweep: exit={deep_rc}; устройств в XML={len(deep_records)}")
+            persist_scan_results(
+                report, store, run_tag, ", ".join(device_targets),
+                "focused-full-tcp", deep_records, deep_rc,
             )
-            potential_entry_points(report, deep_records)
-            for host_record in deep_records:
-                findings = summarize_device_findings(host_record["services"])
-                for finding in findings:
-                    report.write(
-                        f"[{finding['severity']}] {host_record['address']}: "
-                        f"{finding['title']} | {finding['evidence']} | "
-                        f"Уверенность: {finding['confidence']} | "
-                        f"Рекомендация: {finding['recommendation']}"
-                    )
+
+            udp_command = [
+                "nmap", "-n", "-Pn", "-sU", "--top-ports", "100", "-sV",
+                "--version-light", "--reason", "-T3", "--max-retries", "1",
+                "--host-timeout", "30m", "-oX", "-", *device_targets,
+            ]
+            udp_rc, udp_xml, _ = report.capture_command(
+                "UDP inventory — top 100 ports on selected devices",
+                udp_command, timeout=max(1800, 2400 * len(device_targets)),
+            )
+            udp_records = parse_nmap_xml(udp_xml)
+            report.write(f"UDP inventory: exit={udp_rc}; устройств в XML={len(udp_records)}")
+            persist_scan_results(
+                report, store, run_tag, ", ".join(device_targets),
+                "focused-udp-top-100", udp_records, udp_rc,
+            )
+            analysis_records = merge_service_records(records, deep_records, udp_records)
+            potential_entry_points(report, analysis_records)
+
             if len(device_targets) == 1:
                 analyze_related = yes_no(
                     f"Проанализировать ВЕСЬ захваченный трафик, где {device_targets[0]} "
-                    "является источником или получателем?"
+                    "является источником ИЛИ получателем?"
                 )
             else:
                 analyze_related = yes_no(
                     f"Проанализировать весь захваченный трафик отдельно для каждого из "
-                    f"{len(device_targets)} устройств? Это может занять много времени."
+                    f"{len(device_targets)} устройств? Это займёт дополнительное время."
                 )
             if analyze_related:
                 for address in device_targets:
@@ -1387,19 +1456,43 @@ def run_field_session(report: Report, output_dir: Path) -> int:
                     for label, command in traffic_analysis_commands(str(pcap), address):
                         report.stream_command(label, command, timeout=3600)
             else:
-                report.write("Per-device traffic dissection declined; global capture analysis retained.")
+                report.write("Per-device packet dissection declined; global capture index remains available.")
 
-        # Metasploit runs immediately after the fast (100-port) service inventory.
-        # Optional full/UDP scans occur after it, so they cannot delay this stage.
-        metasploit_checks(report, records)
-        safe_nse(report, records)
-        supplemental_services(report, records)
-        nikto_checks(report, records)
+        # These checks are bounded to the current explicitly approved inventory.
+        metasploit_checks(report, analysis_records)
+        safe_nse(report, analysis_records)
+        supplemental_services(report, analysis_records)
+        nikto_checks(report, analysis_records)
         local_audit(report)
-        extended_records = extended_scans(report, hosts)
+        extended_records = extended_scans(report, device_targets if focused_mode else hosts)
         if extended_records:
+            persist_scan_results(
+                report, store, run_tag,
+                ", ".join(device_targets if focused_mode else hosts),
+                "extended-tcp-udp", extended_records, 0,
+            )
+            analysis_records = merge_service_records(analysis_records, extended_records)
             potential_entry_points(report, extended_records)
             safe_nse(report, extended_records)
+        records = analysis_records
+
+    device_findings = persist_findings(report, store, run_tag, records)
+    if device_findings:
+        report.write(f"Правил анализа экспозиции сработало: {len(device_findings)}.")
+    else:
+        report.write("По обнаруженным службам автоматические правила экспозиции не сработали; это не доказывает отсутствие уязвимостей.")
 
     write_summary(report, interface, scopes, hosts, records, pcap)
+    if store is not None:
+        try:
+            counts = store.counts()
+            report.section("SQLITE EVIDENCE ARCHIVE SUMMARY")
+            for key, value in counts.items():
+                report.write(f"{key}: {value}")
+            report.write(f"Находок текущего запуска: {len(store.findings(run_tag))}")
+            store.finish_assessment(run_tag, "completed")
+            store.checkpoint()
+            report.write(f"Persistent local archive: {store.path}")
+        except Exception as exc:
+            report.write(f"SQLite finalization error: {type(exc).__name__}: {exc}")
     return 0
