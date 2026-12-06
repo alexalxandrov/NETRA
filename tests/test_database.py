@@ -185,3 +185,36 @@ def test_baseline_detects_service_no_longer_open(tmp_path):
     assert len(findings) == 1
     assert findings[0]["title"] == "Служба больше не определяется как открытая"
     assert findings[0]["subject"] == "192.0.2.30"
+
+
+def test_default_archive_directory_and_database_are_private(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    store = Store()
+    import pathlib
+    parent = pathlib.Path(store.path).parent
+    assert parent.stat().st_mode & 0o777 == 0o700
+    assert pathlib.Path(store.path).stat().st_mode & 0o777 == 0o600
+
+
+def test_baseline_detects_service_reopening(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    host = {
+        "address": "192.0.2.40",
+        "services": [
+            {"protocol": "tcp", "port": 443, "state": "closed",
+             "name": "https", "product": "nginx", "version": "1.24"},
+        ],
+    }
+    store.record_nmap_results(
+        "192.0.2.0/24", "baseline", [host], 0, "2026-01-01T00:00:00+00:00"
+    )
+    current = {
+        "address": "192.0.2.40",
+        "services": [
+            {"protocol": "tcp", "port": 443, "state": "open",
+             "name": "https", "product": "nginx", "version": "1.24"},
+        ],
+    }
+    findings = store.compare_inventory([current])
+    assert len(findings) == 1
+    assert findings[0]["title"] == "Сетевая служба снова стала доступной"
