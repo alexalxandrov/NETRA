@@ -12,11 +12,12 @@ from .database import Store
 from .decryption import redact_tshark_command, tshark_decryption_options
 from .intelligence import PacketAccumulator
 from .packet import FIELDS, classify_packet, parse_tshark_line
+from .explain import explain_packet
 
 
 def index_capture(
     pcap: Path,
-    store: Store,
+    store: Store | None,
     report,
     *,
     tls_keylog: Path | None = None,
@@ -55,6 +56,7 @@ def index_capture(
     accumulator = PacketAccumulator()
     stored = 0
     batch: list[dict] = []
+    detail_batch: list[str] = []
 
     with tempfile.TemporaryFile(mode="w+b") as stderr_file:
         try:
@@ -85,9 +87,15 @@ def index_capture(
                 row["category"] = classify_packet(row)
                 accumulator.add(row)
                 batch.append(row)
+                if getattr(report, "packet_detail", False):
+                    detail_batch.append(explain_packet(row))
+                if len(detail_batch) >= 250:
+                    report.write_raw("\n".join(detail_batch) + "\n")
+                    detail_batch.clear()
                 if len(batch) >= batch_size:
-                    store.packet_many(batch)
-                    store.observe_arp_devices(batch)
+                    if store is not None:
+                        store.packet_many(batch)
+                        store.observe_arp_devices(batch)
                     stored += len(batch)
                     batch.clear()
                 if accumulator.packet_count and accumulator.packet_count % 50000 == 0:
@@ -140,14 +148,21 @@ def index_capture(
         stderr = stderr_file.read().decode("utf-8", "replace")
 
     if batch:
-        store.packet_many(batch)
-        store.observe_arp_devices(batch)
+        if store is not None:
+            store.packet_many(batch)
+            store.observe_arp_devices(batch)
         stored += len(batch)
+    if detail_batch:
+        report.write_raw("\n".join(detail_batch) + "\n")
+        detail_batch.clear()
     summary = accumulator.summary()
     report.write(f"TShark indexing exit code: {rc}")
     if interrupted:
         report.write("Индексация прервана оператором; в SQLite сохранена обработанная часть захвата.")
-    report.write(f"Packets written to SQLite: {stored}")
+    if store is not None:
+        report.write(f"Packets written to SQLite: {stored}")
+    else:
+        report.write(f"Пакетов проанализировано без SQLite: {stored}")
     report.write(f"Bytes represented by packet metadata: {summary['bytes']}")
     if stderr.strip():
         report.write("TShark indexing diagnostics:")

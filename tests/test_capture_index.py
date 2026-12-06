@@ -28,6 +28,7 @@ def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypat
     pcap.write_bytes(b"test")
     store = Store(str(tmp_path / "netra.sqlite3"))
     report = Report(tmp_path / "report.txt")
+    report.packet_detail = True
     rc, summary = index_capture(pcap, store, report, batch_size=1)
     report.close()
 
@@ -39,3 +40,39 @@ def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypat
     assert packet["category"] == "dns"
     assert packet["dns_names"] == '["example.org"]'
     assert packet["tls_names"] == '["www.example.org"]'
+    assert "КАДР 1" in (tmp_path / "report.txt").read_text(encoding="utf-8")
+    assert "example.org" in (tmp_path / "report.txt").read_text(encoding="utf-8")
+
+
+def test_russian_packet_explanations_continue_without_sqlite(tmp_path, monkeypatch):
+    values = [
+        "2", "1767225600.0", "", "", "192.0.2.1", "198.51.100.2",
+        "", "", "eth:ip:udp:dns", "96", "Standard query", "", "", "53000", "53",
+        "", "", "", "", "example.org", "",
+    ]
+    line = ("\t".join(values) + "\n").encode()
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = io.BytesIO(line)
+        def wait(self):
+            return 0
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(
+        "netra.core.capture_index.subprocess.Popen",
+        lambda *args, **kwargs: FakeProcess(),
+    )
+    pcap = tmp_path / "capture.pcapng"
+    pcap.write_bytes(b"test")
+    report = Report(tmp_path / "report.txt")
+    report.packet_detail = True
+    rc, summary = index_capture(pcap, None, report, batch_size=1)
+    report.close()
+
+    assert rc == 0
+    assert summary["packets"] == 1
+    saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    assert "КАДР 2" in saved
+    assert "192.0.2.1" in saved

@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import shutil
 import sys
+import traceback
 from pathlib import Path
 
 from .core.fieldrun import VERSION, Report, run_field_session
@@ -94,9 +95,13 @@ def main(argv: list[str] | None = None) -> int:
         print("\nNETRA interrupted.")
         result = 130
     except Exception as exc:
+        trace = traceback.format_exc()
         if report is not None:
             report.write(f"UNHANDLED ERROR: {type(exc).__name__}: {exc}")
+            report.write("ПОЛНЫЙ PYTHON TRACEBACK:")
+            report.write(trace)
         print(f"NETRA error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(trace, file=sys.stderr)
         result = 1
     finally:
         if report is not None:

@@ -10,8 +10,17 @@ FIELDS = [
     "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport",
     "arp.src.proto_ipv4", "arp.src.hw_mac", "arp.dst.proto_ipv4", "arp.dst.hw_mac",
     "dns.qry.name", "tls.handshake.extensions_server_name",
+    "tcp.stream", "udp.stream", "tcp.flags", "tcp.window_size_value", "tcp.len",
+    "udp.length", "ip.ttl", "ipv6.hlim", "arp.opcode", "dns.qry.type",
+    "dns.flags.rcode", "tls.record.version", "tls.handshake.type",
+    "http.host", "http.request.method", "http.request.uri", "http.response.code",
+    "quic.version", "icmp.type", "icmpv6.type", "wlan.sa", "wlan.da",
+    "wlan.bssid", "wlan.fc.type_subtype", "wlan.fc.protected", "wlan.seq",
+    "radiotap.dbm_antsignal", "radiotap.channel.freq", "eapol.type",
 ]
 BASE_FIELD_COUNT = 15
+LEGACY_FIELD_COUNT = 21
+EXTRA_FIELDS = FIELDS[LEGACY_FIELD_COUNT:]
 
 
 def parse_tshark_interfaces(raw: str) -> list[str]:
@@ -79,6 +88,7 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
         arp_src_ip, arp_src_mac, arp_dst_ip, arp_dst_mac = arp_values
         dns_names = [item for item in (values[19].split(",") if len(values) > 19 else []) if item]
         tls_names = [item for item in (values[20].split(",") if len(values) > 20 else []) if item]
+        extra = dict(zip(EXTRA_FIELDS, values[LEGACY_FIELD_COUNT:]))
         try:
             stamp = datetime.fromtimestamp(float(stamp), timezone.utc).isoformat(timespec="microseconds")
         except (ValueError, OverflowError, OSError):
@@ -103,6 +113,33 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
             "tls_names": tls_names,
             "src_port": int(src_port) if src_port.isdigit() else None,
             "dst_port": int(dst_port) if dst_port.isdigit() else None,
+            "stream_id": extra.get("tcp.stream") or extra.get("udp.stream") or "",
+            "tcp_flags": extra.get("tcp.flags", ""),
+            "tcp_window": extra.get("tcp.window_size_value", ""),
+            "tcp_payload_length": extra.get("tcp.len", ""),
+            "udp_length": extra.get("udp.length", ""),
+            "ttl": extra.get("ip.ttl") or extra.get("ipv6.hlim") or "",
+            "arp_opcode": extra.get("arp.opcode", ""),
+            "dns_query_types": [x for x in extra.get("dns.qry.type", "").split(",") if x],
+            "dns_response_codes": [x for x in extra.get("dns.flags.rcode", "").split(",") if x],
+            "tls_versions": [x for x in extra.get("tls.record.version", "").split(",") if x],
+            "tls_handshake_types": [x for x in extra.get("tls.handshake.type", "").split(",") if x],
+            "http_hosts": [x for x in extra.get("http.host", "").split(",") if x],
+            "http_methods": [x for x in extra.get("http.request.method", "").split(",") if x],
+            "http_uris": [x for x in extra.get("http.request.uri", "").split(",") if x],
+            "http_status": [x for x in extra.get("http.response.code", "").split(",") if x],
+            "quic_versions": [x for x in extra.get("quic.version", "").split(",") if x],
+            "icmp_type": extra.get("icmp.type") or extra.get("icmpv6.type") or "",
+            "wlan_sa": extra.get("wlan.sa", ""),
+            "wlan_da": extra.get("wlan.da", ""),
+            "wlan_bssid": extra.get("wlan.bssid", ""),
+            "wlan_subtype": extra.get("wlan.fc.type_subtype", ""),
+            "wlan_protected": extra.get("wlan.fc.protected", ""),
+            "wlan_sequence": extra.get("wlan.seq", ""),
+            "wifi_signal": extra.get("radiotap.dbm_antsignal", ""),
+            "wifi_frequency": extra.get("radiotap.channel.freq", ""),
+            "eapol_type": extra.get("eapol.type", ""),
+            "decoded_fields": extra,
         }
     except (ValueError, csv.Error, IndexError):
         return None
