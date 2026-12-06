@@ -1,6 +1,6 @@
 # NETRA 0.9.0
 
-NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-only network capture, DPI and authorized local-network assessment workflow for Kali Linux and Debian.
+NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-first network capture, DPI and authorized local-network assessment workflow with an offline visual dashboard for Kali Linux and Debian.
 
 Start NETRA with exactly one command:
 
@@ -41,7 +41,7 @@ The session directory is created under the results directory explicitly supplied
 
 ## Persistent SQLite evidence archive
 
-Packet metadata is indexed from the entire PCAPNG in bounded batches and written to a local SQLite archive at `~/.local/share/netra/netra.sqlite3` (or under `$XDG_DATA_HOME/netra`). The archive stores packet metadata, IP inventory, passive ARP IP/MAC observations, TCP/UDP conversations, Nmap services, scan history, assessment runs and deterministic findings. Packet payloads and decryption secrets are not copied into SQLite. The archive is outside the per-run output folder, so the session folder still contains only the report and original PCAPNG.
+Packet metadata is indexed from the entire PCAPNG in bounded batches and written to a local SQLite archive at `~/.local/share/netra/netra.sqlite3` (or under `$XDG_DATA_HOME/netra`). The archive stores packet metadata, IP inventory, passive ARP IP/MAC observations, TCP/UDP conversations, Nmap services, scan history, assessment runs and deterministic findings. Packet payloads and decryption secrets are not copied into SQLite. The archive is outside the per-run output folder; each session folder contains the report, original PCAPNG and offline HTML dashboard.
 
 ## Asset selection and full device analysis
 
