@@ -383,7 +383,7 @@ def analyze_device_profile(profile: dict) -> dict:
                 f"{best['confidence']}: {best['evidence_source_count']} независимых семейств свидетельств; "
                 f"вес правил={best['rule_score']} (не вероятность)"
             )
-        elif best["rule_score"] >= 3:
+        elif best["rule_score"] >= 4 and best["evidence_source_count"] >= 2:
             primary = "неоднозначно: " + " / ".join(item["label"] for item in classifications[:2])
             confidence_text = "низкая: несколько конкурирующих гипотез или недостаточно независимых свидетельств"
 
