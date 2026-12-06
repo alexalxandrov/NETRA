@@ -1,4 +1,4 @@
-# NETRA 0.5.0
+# NETRA 0.7.0
 
 NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-only network capture, DPI and authorized local-network assessment workflow for Kali Linux and Debian.
 
@@ -58,11 +58,11 @@ Machine-readable Nmap XML is kept in memory and in the report for parsing, but i
 
 ## Reconnaissance workflow
 
-NETRA inventories installed Kali tools and Debian packages, then asks once whether to install missing recommended diagnostic packages. It collects system/network diagnostics, captures traffic and runs offline DPI after the operator has selected all session settings.
+NETRA inventories installed Kali tools and Debian packages, then asks once whether to install missing recommended diagnostic packages. If apt-get update fails, package installation is stopped instead of continuing with stale package indexes. It collects system/network diagnostics, captures traffic and runs offline DPI after the operator has selected all session settings.
 
 If active local-network assessment is approved, Nmap first performs host discovery using \`-sn\` without port inventory. It then runs a quick \`-F\` service scan of the 100 most common TCP ports. Metasploit's selected auxiliary version-identification modules run immediately after that fast scan, before optional long port sweeps.
 
-The report can also include potential exposure indicators, safe-category NSE results, RPC/NFS/SMB metadata, TLS checks, web fingerprints and local SearchSploit references.
+The report can also include potential exposure indicators, curated safe NSE results, RPC/NFS/SMB metadata, TLS checks, web fingerprints and local SearchSploit references. NETRA-authored report headings, findings, device inventory and recommendations are in Russian; third-party utility output, protocol names, product names, CPEs and CVE identifiers retain their original technical wording.
 
 ## Optional long-running checks
 
@@ -77,6 +77,9 @@ The final report includes the observed interface topology, addresses, directly c
 - Active network scans are restricted to private/link-local IPv4 subnets detected on the selected interface.
 - Each subnet must contain no more than 4096 addresses in this release.
 - All detected eligible local subnets are selected automatically, but active scanning still requires a separate explicit yes/no approval.
+- NSE targets-sniffer runs in a dedicated passive -sL phase with --script-args=newtargets,max-newtargets=256; it does not perform port checks in that phase.
+- Every address reported by targets-sniffer is filtered again against the operator-approved local CIDRs before it is added to the active scan inventory. Out-of-scope addresses are rejected and counted.
+- The generic safe NSE category is not run as a blanket scan. NETRA selects a bounded allowlist of service-specific, non-exploitative scripts from observed open ports. NSE XML results are parsed and retained as structured evidence.
 - A specific device IP must be present in the current discovery results; arbitrary IPs and remote routed ranges are not accepted by the focused-device prompt.
 - High-impact or attack-oriented tools are not launched automatically.
 - Metasploit is limited to auxiliary version-identification modules. SearchSploit performs local reference lookup only.
@@ -107,3 +110,13 @@ NETRA is an evidence collection and defensive assessment aid, not a guarantee of
 Host discovery now accepts only explicit alive-host lines from `fping -a` stdout and valid address/MAC rows from `arp-scan` stdout. Error output is retained as diagnostics but can never add an IP address to the live-host inventory.
 
 TShark's generic `data` classification is reported separately as `unclassified_payload`, not as ordinary traffic. The report provides bounded top-flow metadata (endpoints, ports, packet counts and bytes) without dumping payload bytes. This classification does not imply encryption, maliciousness or compromise.
+
+
+## 0.7.0 — scoped NSE discovery, structured service evidence and Russian reports
+
+- Added a dedicated Nmap NSE targets-sniffer phase using --script-args=newtargets, max-newtargets=256, a five-second listen window and the selected interface.
+- The NSE phase uses Nmap list-scan mode (-sL); discovered addresses are extracted from Nmap XML and checked against the explicitly approved local CIDRs before they can enter the active host inventory.
+- Added a curated service-specific NSE allowlist instead of launching every script in the broad safe category. Results are captured as XML, parsed, merged with service inventory and saved to the SQLite evidence archive.
+- Nmap XML parsing now retains host state/reason, OS-match accuracy, service detection method/confidence, CPE identifiers and host/port NSE script output.
+- The final report now includes a Russian-language device-by-device inventory with open ports, service/product/version, CPE and NSE evidence. NETRA-authored report headings and severity labels are localized; raw third-party utility output and technical identifiers remain unchanged.
+- A failed apt-get update now stops package installation instead of attempting to install against stale indexes.

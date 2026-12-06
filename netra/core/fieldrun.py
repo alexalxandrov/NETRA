@@ -30,7 +30,7 @@ from .device_analysis import (
     summarize_device_findings,
 )
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -96,6 +96,39 @@ class Report:
             self.stream.flush()
 
     def section(self, title: str) -> None:
+        translations = {
+            "NETRA FIELD SESSION": "СЕАНС NETRA",
+            "KALI TOOLCHAIN INVENTORY": "ИНВЕНТАРИЗАЦИЯ ИНСТРУМЕНТОВ",
+            "INSTALLED PACKAGE DATABASE": "УСТАНОВЛЕННЫЕ ПАКЕТЫ",
+            "MISSING TOOL INSTALLATION": "УСТАНОВКА ОТСУТСТВУЮЩИХ ИНСТРУМЕНТОВ",
+            "POST-INSTALL CHECK": "ПРОВЕРКА ПОСЛЕ УСТАНОВКИ",
+            "INTERFACE SELECTION": "ВЫБОР СЕТЕВОГО ИНТЕРФЕЙСА",
+            "AUTOMATIC SCAN SCOPE SELECTION": "ВЫБОР ОБЛАСТИ СКАНИРОВАНИЯ",
+            "LOCAL SUBNET DISCOVERY": "ОБНАРУЖЕНИЕ ЛОКАЛЬНЫХ ПОДСЕТЕЙ",
+            "LOCAL NETWORK TOPOLOGY": "ТОПОЛОГИЯ ЛОКАЛЬНОЙ СЕТИ",
+            "LOCAL HOST AND NETWORK DIAGNOSTICS": "ДИАГНОСТИКА СИСТЕМЫ И СЕТИ",
+            "/etc/resolv.conf": "НАСТРОЙКИ DNS (/etc/resolv.conf)",
+            "PHASE 1 — TRAFFIC CAPTURE": "ЭТАП 1 — ЗАХВАТ СЕТЕВОГО ТРАФИКА",
+            "WIRELESS RESTORATION": "ВОССТАНОВЛЕНИЕ РЕЖИМА WI-FI",
+            "EXPOSURE AND POTENTIAL ENTRY-POINT REVIEW": "АНАЛИЗ ОТКРЫТЫХ СЛУЖБ И ТОЧЕК ДОСТУПА",
+            "SUPPLEMENTAL SERVICE RECONNAISSANCE": "ДОПОЛНИТЕЛЬНОЕ ИССЛЕДОВАНИЕ СЛУЖБ",
+            "PHASE 2 — OFFLINE DPI AND PCAPNG ANALYSIS": "ЭТАП 2 — АНАЛИЗ ЗАХВАТА И DPI",
+            "PHASE 3 — NMAP HOST DISCOVERY (NO PORTS)": "ЭТАП 3 — ОБНАРУЖЕНИЕ УСТРОЙСТВ",
+            "PHASE 4 — FAST TCP SERVICE INVENTORY": "ЭТАП 4 — БЫСТРАЯ ИНВЕНТАРИЗАЦИЯ TCP-СЛУЖБ",
+            "FOCUSED DEVICE ANALYSIS": "УГЛУБЛЁННЫЙ АНАЛИЗ ВЫБРАННЫХ УСТРОЙСТВ",
+            "ACTIVE LOCAL NETWORK ASSESSMENT": "АКТИВНАЯ ПРОВЕРКА ЛОКАЛЬНОЙ СЕТИ",
+            "OPTIONAL TLS DECRYPTION": "РАСШИФРОВКА TLS (ПО ЖЕЛАНИЮ)",
+            "OPTIONAL WPA/WPA2 DECRYPTION": "РАСШИФРОВКА WPA/WPA2 (ПО ЖЕЛАНИЮ)",
+            "ИТОГОВАЯ ОЦЕНКА": "ИТОГОВЫЙ ОТЧЁТ",
+            "SQLITE EVIDENCE ARCHIVE SUMMARY": "СВОДКА ЛОКАЛЬНОГО АРХИВА SQLITE",
+        }
+        title = translations.get(title, title)
+        if title.startswith("TRAFFIC ASSOCIATED WITH "):
+            title = "ТРАФИК, СВЯЗАННЫЙ С УСТРОЙСТВОМ " + title.removeprefix("TRAFFIC ASSOCIATED WITH ")
+        if title.startswith("PASSIVE WI-FI INVENTORY"):
+            title = title.replace("PASSIVE WI-FI INVENTORY", "ПАССИВНАЯ ИНВЕНТАРИЗАЦИЯ WI-FI")
+        if title.startswith("PASSIVE WI-FI NETXML"):
+            title = title.replace("PASSIVE WI-FI NETXML", "ПАССИВНЫЕ ДАННЫЕ WI-FI NETXML")
         line = "═" * 14 + f" {title} " + "═" * 14
         self.write("\n" + line)
         print(f"\n\033[96m\033[1m{line}\033[0m")
@@ -463,11 +496,25 @@ def offer_install(report: Report, missing: dict[str, list[str]]) -> None:
     if not shutil.which("apt-get") or not shutil.which("sudo"):
         report.write("APT or sudo unavailable; install missing packages manually.")
         return
-    report.stream_command("APT update", ["sudo", "apt-get", "update"], timeout=900)
-    report.stream_command(
-        "Install all missing recommended packages",
+    update_rc = report.stream_command(
+        "Обновление индексов APT",
+        ["sudo", "apt-get", "update"], timeout=900,
+    )
+    if update_rc != 0:
+        report.write(
+            f"УСТАНОВКА ОСТАНОВЛЕНА: apt-get update завершился с кодом {update_rc}. "
+            "Установка пакетов не запускалась; проверьте сеть, репозитории и права sudo."
+        )
+        return
+    install_rc = report.stream_command(
+        "Установка отсутствующих диагностических пакетов",
         ["sudo", "apt-get", "install", "-y", *packages], timeout=3600,
     )
+    if install_rc != 0:
+        report.write(
+            f"УСТАНОВКА ЗАВЕРШИЛАСЬ С ОШИБКОЙ: apt-get install exit={install_rc}. "
+            "Состав пакетов после установки будет проверен ниже."
+        )
     report.section("POST-INSTALL CHECK")
     for package, binaries in PACKAGE_TOOLS.items():
         absent = [name for name in binaries if not shutil.which(name)]
@@ -965,28 +1012,118 @@ def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
         )
         hostname_element = host.find("./hostnames/hostname")
         os_element = host.find("./os/osmatch")
+        status_element = host.find("status")
+        host_scripts = [
+            {"id": item.get("id", ""), "output": item.get("output", "")}
+            for item in host.findall("./hostscript/script")
+        ]
         services = []
         for port in host.findall("./ports/port"):
             state, service = port.find("state"), port.find("service")
+            scripts = [
+                {"id": item.get("id", ""), "output": item.get("output", "")}
+                for item in port.findall("./script")
+            ]
             services.append({
                 "port": int(port.get("portid", "0")),
                 "protocol": port.get("protocol", "tcp"),
                 "state": state.get("state", "") if state is not None else "",
+                "reason": state.get("reason", "") if state is not None else "",
                 "name": service.get("name", "") if service is not None else "",
                 "product": service.get("product", "") if service is not None else "",
                 "version": service.get("version", "") if service is not None else "",
                 "extrainfo": service.get("extrainfo", "") if service is not None else "",
                 "tunnel": service.get("tunnel", "") if service is not None else "",
+                "method": service.get("method", "") if service is not None else "",
+                "conf": service.get("conf", "") if service is not None else "",
+                "cpe": [item.text or "" for item in service.findall("cpe")] if service is not None else [],
+                "scripts": scripts,
             })
         records.append({
             "address": address,
+            "status": status_element.get("state", "") if status_element is not None else "",
+            "status_reason": status_element.get("reason", "") if status_element is not None else "",
             "mac": mac_element.get("addr", "") if mac_element is not None else "",
             "vendor": mac_element.get("vendor", "") if mac_element is not None else "",
             "hostname": hostname_element.get("name", "") if hostname_element is not None else "",
             "os_guess": os_element.get("name", "") if os_element is not None else "",
+            "os_accuracy": os_element.get("accuracy", "") if os_element is not None else "",
+            "host_scripts": host_scripts,
             "services": services,
         })
     return records
+
+
+def parse_targets_sniffer_xml(xml_text: str, scopes: list[str]) -> tuple[set[str], int]:
+    """Return only IPv4 targets-sniffer observations inside explicitly approved CIDRs."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return set(), 0
+    allowed: set[str] = set()
+    rejected = 0
+    for script in root.findall("./prescript/script"):
+        if script.get("id") != "targets-sniffer":
+            continue
+        output = script.get("output", "")
+        for candidate in re.findall(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])", output):
+            try:
+                address = str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+            if address in {"0.0.0.0", "255.255.255.255"}:
+                continue
+            if any(_in_scope(address, scope) for scope in scopes):
+                allowed.add(address)
+            else:
+                rejected += 1
+    return allowed, rejected
+
+
+def expand_targets_with_nse(
+    report: Report, scopes: list[str], interface: str, existing_hosts: list[str]
+) -> list[str]:
+    """Passively sniff with NSE newtargets, then enforce local CIDR scope before active scans."""
+    if not scopes:
+        report.write("Пассивное расширение списка целей пропущено: разрешённые подсети не заданы.")
+        return existing_hosts
+    if not shutil.which("nmap"):
+        report.write("Пассивное расширение списка целей пропущено: Nmap не установлен.")
+        return existing_hosts
+    report.section("РАСШИРЕНИЕ ОБНАРУЖЕНИЯ — NSE NEWTARGETS")
+    report.write(
+        "Nmap targets-sniffer слушает выбранный интерфейс 5 секунд. "
+        "Режим -sL не выполняет проверку портов; все адреса повторно фильтруются по разрешённым CIDR."
+    )
+    command = _privileged([
+        "nmap", "-n", "-e", interface, "-sL",
+        "--script=targets-sniffer",
+        "--script-args=newtargets,max-newtargets=256,"
+        f"targets-sniffer.timeout=5s,targets-sniffer.interface={interface}",
+        "-oX", "-",
+    ])
+    rc, xml, _ = report.capture_command(
+        "Nmap NSE targets-sniffer — пассивное обнаружение новых адресов",
+        command, timeout=45,
+    )
+    discovered, rejected = parse_targets_sniffer_xml(xml, scopes)
+    merged = sorted(
+        set(existing_hosts) | discovered,
+        key=lambda value: int(ipaddress.ip_address(value)),
+    )
+    added = sorted(
+        discovered - set(existing_hosts),
+        key=lambda value: int(ipaddress.ip_address(value)),
+    )
+    report.write(f"Результат targets-sniffer: exit={rc}; адресов в разрешённых CIDR={len(discovered)}.")
+    report.write(f"Новых адресов добавлено после проверки области: {len(added)}.")
+    if added:
+        report.write("Добавленные адреса: " + ", ".join(added))
+    report.write(f"Адресов за пределами разрешённых CIDR отклонено: {rejected}.")
+    report.write(f"Итоговый список целей после объединения: {len(merged)}.")
+    if rc != 0:
+        report.write("ПРЕДУПРЕЖДЕНИЕ: targets-sniffer завершился с ошибкой или неполным результатом; базовое обнаружение сохранено.")
+    return merged
 
 
 def discover_hosts(report: Report, scopes: list[str], interface: str) -> list[str]:
@@ -1266,26 +1403,62 @@ def supplemental_services(report: Report, records: list[dict[str, Any]]) -> None
     report.write(f"Supplemental service checks executed: {count}")
 
 
-def safe_nse(report: Report, records: list[dict[str, Any]]) -> None:
+def safe_nse(report: Report, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Run a curated safe NSE allowlist selected from observed open TCP services."""
     hosts = sorted({host["address"] for host in records})
-    ports = sorted({
-        service["port"] for host in records for service in host["services"]
-        if service["state"] == "open" and service["protocol"] == "tcp"
-    })
-    if not hosts or not ports:
-        report.write("Nmap safe NSE skipped: no open TCP ports.")
-        return
+    scripts_by_port = {
+        22: ["ssh-hostkey", "ssh2-enum-algos"],
+        53: ["dns-nsid"],
+        80: ["http-title", "http-headers", "http-methods", "http-server-header"],
+        443: ["ssl-cert", "ssl-enum-ciphers", "http-title", "http-headers"],
+        445: ["smb-protocols", "smb-security-mode", "smb-os-discovery"],
+        3389: ["rdp-enum-encryption"],
+        139: ["smb-protocols", "smb-security-mode", "smb-os-discovery"],
+        8443: ["ssl-cert", "ssl-enum-ciphers", "http-title", "http-headers"],
+        8080: ["http-title", "http-headers", "http-methods", "http-server-header"],
+        8000: ["http-title", "http-headers", "http-methods", "http-server-header"],
+        8888: ["http-title", "http-headers", "http-methods", "http-server-header"],
+    }
+    selected: set[str] = set()
+    ports: set[int] = set()
+    for host in records:
+        for service in host.get("services", []):
+            port = service.get("port")
+            if service.get("state") == "open" and service.get("protocol") == "tcp":
+                ports.add(port)
+                selected.update(scripts_by_port.get(port, []))
+                if service.get("tunnel") == "ssl":
+                    selected.add("ssl-cert")
+    if not hosts or not ports or not selected:
+        report.write("NSE-проверки пропущены: нет подходящих открытых TCP-служб.")
+        return []
     if not yes_no(
-        f"Запустить Nmap safe NSE на {len(hosts)} хостах и {len(ports)} портах? Команда может быть долгой."
+        f"Запустить ограниченный набор безопасных NSE-проверок ({len(selected)} сценариев) "
+        f"на {len(hosts)} узлах? Полный набор категории safe не запускается."
     ):
-        report.write("Nmap safe NSE declined.")
-        return
-    report.stream_command(
-        "Nmap safe-category service posture scripts",
-        ["nmap", "-n", "-sV", "-T4", "--max-retries", "1",
-         "--script", "safe", "-p", ",".join(map(str, ports)), *hosts],
-        timeout=max(1200, 300 * len(hosts)),
+        report.write("Оператор отказался от NSE-проверок.")
+        return []
+    command = [
+        "nmap", "-n", "-sV", "-T3", "--max-retries", "1",
+        "--script", ",".join(sorted(selected)),
+        "-p", ",".join(map(str, sorted(ports))), "-oX", "-", *hosts,
+    ]
+    rc, xml, _ = report.capture_command(
+        "Nmap — ограниченный список безопасных NSE-проверок",
+        command, timeout=max(900, 240 * len(hosts)),
     )
+    nse_records = parse_nmap_xml(xml)
+    report.write(f"Результат NSE: exit={rc}; узлов с XML-результатами={len(nse_records)}.")
+    for host in nse_records:
+        for script in host.get("host_scripts", []):
+            report.write(f"УЗЕЛ {host['address']} / {script['id']}: {script['output']}")
+        for service in host.get("services", []):
+            for script in service.get("scripts", []):
+                report.write(
+                    f"УЗЕЛ {host['address']} / {service['protocol']}/{service['port']} "
+                    f"/ {script['id']}: {script['output']}"
+                )
+    return nse_records
 
 
 def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
@@ -1382,15 +1555,50 @@ def write_summary(
     report.write(f"Интерфейс: {interface}")
     report.write("Обнаруженные локальные подсети: " + (", ".join(scopes) if scopes else "не обнаружены"))
     report.write(f"Обнаружено активных узлов: {len(hosts)}")
-    report.write(f"Узлов с результатами TCP-инвентаризации: {len(records)}")
+    report.write(f"Узлов с результатами инвентаризации: {len(records)}")
     total = sum(
         service["state"] == "open"
         for host in records for service in host["services"]
     )
-    report.write(f"Наблюдений открытых служб: {total}")
-    report.write("Устройства:")
-    for host in hosts:
-        report.write(f"  {host}")
+    report.write(f"Обнаружено открытых служб: {total}")
+    report.write("ПОДРОБНО: ЧТО ИМЕННО НАЙДЕНО")
+    by_address = {host["address"]: host for host in records}
+    for address in hosts:
+        host = by_address.get(address, {"services": []})
+        identity = " ".join(
+            value for value in (host.get("hostname", ""), host.get("vendor", "")) if value
+        )
+        os_guess = host.get("os_guess", "")
+        if os_guess:
+            identity = (identity + "; " if identity else "") + f"предположение об ОС: {os_guess}"
+            if host.get("os_accuracy"):
+                identity += f" (точность Nmap {host['os_accuracy']}%)"
+        report.write(f"УСТРОЙСТВО {address}" + (f" — {identity}" if identity else ""))
+        opened = [
+            item for item in host.get("services", [])
+            if item.get("state") == "open"
+        ]
+        if not opened:
+            report.write("  Открытые службы не подтверждены в выполненных проверках.")
+        for service in sorted(opened, key=lambda item: (item.get("protocol", "tcp"), item.get("port", 0))):
+            details = " ".join(
+                value for value in (
+                    service.get("name", ""), service.get("product", ""),
+                    service.get("version", ""), service.get("extrainfo", ""),
+                ) if value
+            )
+            report.write(
+                f"  {service.get('protocol', 'tcp')}/{service.get('port')} — "
+                f"{details or 'служба не идентифицирована'}"
+                + (f"; причина состояния: {service['reason']}" if service.get("reason") else "")
+            )
+            for cpe in service.get("cpe", []):
+                if cpe:
+                    report.write(f"    CPE: {cpe}")
+            for script in service.get("scripts", []):
+                report.write(f"    NSE {script.get('id', '')}: {script.get('output', '')}")
+        for script in host.get("host_scripts", []):
+            report.write(f"  NSE {script.get('id', '')}: {script.get('output', '')}")
     report.write(f"Размер исходного PCAPNG: {pcap.stat().st_size if pcap.exists() else 0} байт")
     report.write("Файлы сессии: report.txt и traffic_capture.pcapng.")
     report.write("SQLite хранит метаданные пакетов, инвентарь, службы, сессии и доказательные находки отдельно от каталога сессии.")
@@ -1459,14 +1667,33 @@ def merge_service_records(*record_sets: list[dict[str, Any]]) -> list[dict[str, 
     merged: dict[str, dict[str, Any]] = {}
     for records in record_sets:
         for host in records:
-            current = merged.setdefault(host["address"], {"address": host["address"], "services": []})
+            current = merged.setdefault(host["address"], {
+                "address": host["address"], "services": [], "host_scripts": [],
+            })
+            for field in ("mac", "vendor", "hostname", "os_guess", "os_accuracy", "status", "status_reason"):
+                if host.get(field):
+                    current[field] = host[field]
+            known_host_scripts = {
+                (item.get("id"), item.get("output")) for item in current["host_scripts"]
+            }
+            for item in host.get("host_scripts", []):
+                key = (item.get("id"), item.get("output"))
+                if key not in known_host_scripts:
+                    current["host_scripts"].append(item)
+                    known_host_scripts.add(key)
             services = {
                 (item.get("protocol", "tcp"), item.get("port")): item
                 for item in current["services"]
             }
             for service in host.get("services", []):
                 key = (service.get("protocol", "tcp"), service.get("port"))
-                services[key] = service
+                previous = services.get(key, {})
+                combined = {**previous, **service}
+                combined["scripts"] = list({
+                    (item.get("id"), item.get("output")): item
+                    for item in [*previous.get("scripts", []), *service.get("scripts", [])]
+                }.values())
+                services[key] = combined
             current["services"] = list(services.values())
     return [merged[address] for address in sorted(merged, key=lambda x: (ipaddress.ip_address(x).version, int(ipaddress.ip_address(x))))]
 
@@ -1501,9 +1728,32 @@ def persist_scan_results(
                 f"{finding['evidence']} | {finding['recommendation']}"
             )
         result = store.record_nmap_results(target, kind, normalized, exit_code, started)
+        nse_count = 0
+        for host in records:
+            evidence_items = [
+                (None, item) for item in host.get("host_scripts", [])
+            ]
+            for service in host.get("services", []):
+                evidence_items.extend((service, item) for item in service.get("scripts", []))
+            for service, script in evidence_items:
+                script_id = script.get("id", "unknown-script")
+                port_label = (
+                    f"{service.get('protocol', 'tcp')}/{service.get('port')}"
+                    if service else "уровень узла"
+                )
+                store.record_finding(run_tag, host["address"], {
+                    "category": "nse",
+                    "severity": "info",
+                    "title": f"Результат Nmap NSE: {script_id}",
+                    "confidence": "Высокая для факта получения вывода; интерпретация зависит от содержимого сценария",
+                    "evidence": f"{host['address']} / {port_label}: {script.get('output', '')}",
+                    "recommendation": "Проверить вывод сценария и подтвердить значимые сведения независимым способом; сам запуск NSE не означает наличие уязвимости.",
+                })
+                nse_count += 1
         report.write(
             f"SQLite: сохранён результат {kind}: {result['hosts']} узлов, "
-            f"{result['services']} служб; изменений baseline={len(deltas)}."
+            f"{result['services']} служб, NSE-свидетельств={nse_count}; "
+            f"изменений baseline={len(deltas)}."
         )
     except Exception as exc:
         report.write(f"SQLite scan persistence error: {type(exc).__name__}: {exc}")
@@ -1657,6 +1907,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         report.write("Operator declined active checks.")
     else:
         hosts = discover_hosts(report, scopes, interface)
+        hosts = expand_targets_with_nse(report, scopes, interface, hosts)
         records = quick_port_scan(report, hosts)
         potential_entry_points(report, records)
         persist_scan_results(report, store, run_tag, ", ".join(scopes), "fast-tcp-top-100", records, 0)
@@ -1720,7 +1971,13 @@ def run_field_session(report: Report, output_dir: Path) -> int:
 
         # These checks are bounded to the current explicitly approved inventory.
         metasploit_checks(report, analysis_records)
-        safe_nse(report, analysis_records)
+        nse_records = safe_nse(report, analysis_records)
+        if nse_records:
+            persist_scan_results(
+                report, store, run_tag, ", ".join(host["address"] for host in nse_records),
+                "safe-nse", nse_records, 0,
+            )
+            analysis_records = merge_service_records(analysis_records, nse_records)
         supplemental_services(report, analysis_records)
         nikto_checks(report, analysis_records)
         local_audit(report)
@@ -1740,7 +1997,14 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             )
             analysis_records = merge_service_records(analysis_records, extended_records)
             potential_entry_points(report, extended_records)
-            safe_nse(report, extended_records)
+            extra_nse_records = safe_nse(report, extended_records)
+            if extra_nse_records:
+                persist_scan_results(
+                    report, store, run_tag,
+                    ", ".join(host["address"] for host in extra_nse_records),
+                    "safe-nse-extended", extra_nse_records, 0,
+                )
+                analysis_records = merge_service_records(analysis_records, extra_nse_records)
         records = analysis_records
 
     device_findings = persist_findings(report, store, run_tag, records)

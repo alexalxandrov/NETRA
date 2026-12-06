@@ -250,7 +250,7 @@ def findings_from_packet_summary(summary: dict) -> list[dict[str, str]]:
 
 
 def render_intelligence(report, summary: dict, findings: list[dict]) -> None:
-    report.section("DETERMINISTIC TRAFFIC INTELLIGENCE")
+    report.section("АНАЛИЗ СЕТЕВОГО ТРАФИКА")
     report.write(f"Пакетов проиндексировано: {summary['packets']}")
     report.write(f"Объём проиндексированных пакетов: {summary['bytes']} байт")
     report.write("Частые протоколы:")
@@ -292,12 +292,19 @@ def render_intelligence(report, summary: dict, findings: list[dict]) -> None:
             f"{item['category']} {item['src']} -> {item['dst']} "
             f"{item['protocol']}: {item['info']}"
         )
-    report.section("EVIDENCE-BACKED FINDINGS AND HYPOTHESES")
+    report.section("НАХОДКИ И ГИПОТЕЗЫ НА ОСНОВЕ ДОКАЗАТЕЛЬСТВ")
     if not findings:
         report.write("Автоматические правила не сформировали находок. Это не доказывает отсутствие уязвимостей.")
     for finding in findings:
+        severity_ru = {
+            "critical": "КРИТИЧЕСКИЙ",
+            "high": "ВЫСОКИЙ",
+            "medium": "СРЕДНИЙ",
+            "low": "НИЗКИЙ",
+            "info": "ИНФОРМАЦИОННЫЙ",
+        }.get(str(finding.get("severity", "")).lower(), str(finding.get("severity", "")).upper())
         report.write(
-            f"[{finding['severity'].upper()}] {finding['title']} | "
+            f"[{severity_ru}] {finding['title']} | "
             f"уверенность: {finding['confidence']}"
         )
         report.write(f"  Доказательство: {finding['evidence']}")
