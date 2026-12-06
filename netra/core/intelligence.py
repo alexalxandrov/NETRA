@@ -111,6 +111,7 @@ class PacketAccumulator:
         if bucket in {"critical", "warning", "plaintext"} and len(self.warnings) < 500:
             self.warnings.append({
                 "category": bucket, "src": src, "dst": dst,
+                "frame": row.get("number"), "time": row.get("time", ""),
                 "protocol": protocol, "info": str(row.get("info") or "")[:300],
             })
 
@@ -192,6 +193,13 @@ def render_intelligence(report, summary: dict, findings: list[dict]) -> None:
     report.write("Наиболее активные IP:")
     for address, count in summary.get("hosts", [])[:30]:
         report.write(f"  {address}: {count} пакетов/упоминаний")
+    report.write("Выборка экспертных предупреждений (до 50 строк):")
+    for item in summary.get("warnings", [])[:50]:
+        report.write(
+            f"  frame={item.get('frame')} time={item.get('time')} "
+            f"{item['category']} {item['src']} -> {item['dst']} "
+            f"{item['protocol']}: {item['info']}"
+        )
     report.section("EVIDENCE-BACKED FINDINGS AND HYPOTHESES")
     if not findings:
         report.write("Автоматические правила не сформировали находок. Это не доказывает отсутствие уязвимостей.")
