@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import csv
+import os
+import tempfile
 from urllib.parse import quote
 
 
@@ -20,6 +23,41 @@ def wifi_wpa_options(ssid: str, passphrase: str) -> list[str]:
     ]
 
 
+class TsharkDecryptionProfile:
+    """Temporary private Wireshark profile so WPA secrets never enter argv."""
+    def __init__(self, wifi_credentials: tuple[str, str] | None = None):
+        self.wifi_credentials = wifi_credentials
+        self._temporary = None
+        self.env: dict[str, str] | None = None
+        self.arguments: list[str] = []
+
+    def start(self):
+        if self.wifi_credentials is None:
+            return self
+        ssid, passphrase = self.wifi_credentials
+        wifi_wpa_options(ssid, passphrase)  # validate before writing the private profile
+        self._temporary = tempfile.TemporaryDirectory(prefix="netra-wireshark-")
+        root = Path(self._temporary.name)
+        config = root / "wireshark" / "profiles" / "NETRA"
+        config.mkdir(parents=True, mode=0o700)
+        preferences = config / "preferences"
+        preferences.write_text("wlan.enable_decryption: TRUE\n", encoding="utf-8")
+        preferences.chmod(0o600)
+        key_table = config / "80211_keys"
+        with key_table.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, quoting=csv.QUOTE_ALL, lineterminator="\n")
+            writer.writerow(["wpa-pwd", f"{passphrase}:{ssid}"])
+        key_table.chmod(0o600)
+        self.env = os.environ.copy()
+        self.env["XDG_CONFIG_HOME"] = str(root)
+        self.arguments = ["-C", "NETRA"]
+        return self
+
+    def close(self):
+        if self._temporary is not None:
+            self._temporary.cleanup()
+            self._temporary = None
+
 def tshark_decryption_options(
     tls_keylog: Path | None = None,
     wifi_credentials: tuple[str, str] | None = None,
@@ -31,8 +69,7 @@ def tshark_decryption_options(
         options.extend(["-o", f"tls.keylog_file:{tls_keylog}"])
         options.extend(["-o", "tcp.desegment_tcp_streams:TRUE"])
     if wifi_credentials is not None:
-        ssid, passphrase = wifi_credentials
-        options.extend(wifi_wpa_options(ssid, passphrase))
+        options.extend(["-C", "NETRA"])
     return options
 
 
