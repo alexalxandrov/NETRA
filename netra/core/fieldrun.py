@@ -496,7 +496,15 @@ def select_interface(report: Report) -> tuple[str, bool]:
             ))
         except (ValueError, TypeError, json.JSONDecodeError):
             route_devices = []
-        preferred = [item for item in candidates if item[0] in route_devices]
+        virtual_prefixes = (
+            "tun", "tap", "wg", "zt", "nb", "tailscale", "docker",
+            "br-", "virbr", "veth", "podman", "lxc",
+        )
+        preferred = [
+            item for item in candidates
+            if item[0] in route_devices
+            and not item[0].lower().startswith(virtual_prefixes)
+        ]
         if len(preferred) == 1:
             name, state, ips, is_wireless = preferred[0]
             report.write(
@@ -598,6 +606,71 @@ def detect_scopes(report: Report, interface: str) -> list[str]:
     if not scopes:
         report.write("No bounded private/link-local subnet detected.")
     return scopes
+
+
+def summarize_interface_topology(
+    report: Report, interface: str, scopes: list[str]
+) -> dict[str, Any]:
+    """Record selected-interface addressing, MAC identity and directly connected routes."""
+    report.section("LOCAL NETWORK TOPOLOGY")
+    topology: dict[str, Any] = {
+        "interface": interface, "scopes": list(scopes), "addresses": [],
+        "mac": "", "gateways": [], "routes": [],
+    }
+    rc, output = _probe(["ip", "-j", "addr", "show", "dev", interface])
+    if rc == 0:
+        try:
+            items = json.loads(output)
+            if items:
+                topology["mac"] = str(items[0].get("address", ""))
+                topology["operstate"] = str(items[0].get("operstate", ""))
+                topology["mtu"] = items[0].get("mtu")
+                for address in items[0].get("addr_info", []):
+                    value = f"{address.get('local','')}/{address.get('prefixlen','')}"
+                    topology["addresses"].append(value)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            report.write("Не удалось разобрать JSON-адреса выбранного интерфейса.")
+    rc, output = _probe(["ip", "-j", "route", "show", "dev", interface])
+    if rc == 0:
+        try:
+            for route in json.loads(output):
+                item = {
+                    "destination": route.get("dst", "default"),
+                    "gateway": route.get("gateway", ""),
+                    "source": route.get("prefsrc", ""),
+                    "metric": route.get("metric"),
+                    "protocol": route.get("protocol", ""),
+                }
+                topology["routes"].append(item)
+                if item["gateway"]:
+                    topology["gateways"].append(item["gateway"])
+        except (ValueError, TypeError, json.JSONDecodeError):
+            report.write("Не удалось разобрать таблицу маршрутов.")
+    rc, neighbours = _probe(["ip", "-j", "neigh", "show", "dev", interface])
+    if rc == 0:
+        try:
+            topology["neighbours"] = [
+                {
+                    "address": item.get("dst", ""),
+                    "mac": item.get("lladdr", ""),
+                    "state": item.get("state", []),
+                }
+                for item in json.loads(neighbours)
+            ]
+        except (ValueError, TypeError, json.JSONDecodeError):
+            topology["neighbours"] = []
+    report.write(f"Интерфейс: {interface}; MAC: {topology['mac'] or 'не определён'}")
+    report.write(f"Состояние: {topology.get('operstate', 'не определено')}; MTU: {topology.get('mtu', 'не определено')}")
+    report.write("Адреса интерфейса: " + (", ".join(topology["addresses"]) or "не определены"))
+    report.write("Локальные сканируемые подсети: " + (", ".join(scopes) or "нет"))
+    report.write("Шлюзы: " + (", ".join(dict.fromkeys(topology["gateways"])) or "не определены"))
+    for route in topology["routes"]:
+        report.write(
+            f"Маршрут {route['destination']} via {route['gateway'] or 'direct'} "
+            f"source={route['source'] or '-'} metric={route['metric']}"
+        )
+    report.write(f"Соседи из ARP/NDP cache: {len(topology.get('neighbours', []))}")
+    return topology
 
 
 def local_diagnostics(report: Report, interface: str) -> None:
@@ -1374,6 +1447,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
     monitor = select_capture_mode(interface, is_wireless)
     detected_scopes = detect_scopes(report, interface)
     scopes = select_scopes(report, detected_scopes)
+    topology = summarize_interface_topology(report, interface, scopes)
     tls_keylog = prompt_tls_keylog(report)
     wifi_credentials = prompt_wifi_credentials(report, monitor)
     if wifi_credentials is not None:
