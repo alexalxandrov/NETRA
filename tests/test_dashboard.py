@@ -68,7 +68,7 @@ def test_dashboard_is_standalone_dark_and_xss_safe():
         }],
     )
     page = render_dashboard(data)
-    assert "NETWORK INTELLIGENCE GRID" in page
+    assert "Network Environment // Reconnaissance Archive" in page
     assert "ASSET INVENTORY" in page
     assert "PROTOCOL MATRIX" in page
     assert "--bg:#05090b" in page
