@@ -20,6 +20,10 @@ from pathlib import Path
 from typing import TextIO
 
 from .toolbox import TOOL_CATALOG
+from .device_analysis import (
+    choose_analysis_targets, target_scan_command, traffic_analysis_commands,
+    summarize_device_findings,
+)
 
 VERSION = "0.5.0"
 MAX_SCOPE_ADDRESSES = 4096
@@ -1232,6 +1236,52 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         hosts = discover_hosts(report, scopes, interface)
         records = quick_port_scan(report, hosts)
         potential_entry_points(report, records)
+
+        # Optional focused assessment: blank IP deliberately means every discovered host.
+        device_targets, focused_mode = choose_analysis_targets(hosts, yes_no)
+        if focused_mode and device_targets:
+            report.section("FOCUSED DEVICE ANALYSIS")
+            report.write("Selected device target(s): " + ", ".join(device_targets))
+            deep_command = [
+                "nmap", "-n", "-Pn", "-p-", "-sV", "--version-light", "--reason",
+                "-T3", "--max-retries", "2", "--host-timeout", "30m",
+                "-oX", "-", *device_targets,
+            ]
+            deep_rc, deep_xml, _ = report.capture_command(
+                "Comprehensive TCP service inventory for selected device(s)",
+                deep_command, timeout=max(1800, 1800 * len(device_targets)),
+            )
+            deep_records = parse_nmap_xml(deep_xml)
+            report.write(
+                f"Focused full TCP scan exit={deep_rc}; hosts returned={len(deep_records)}"
+            )
+            potential_entry_points(report, deep_records)
+            for host_record in deep_records:
+                findings = summarize_device_findings(host_record["services"])
+                for finding in findings:
+                    report.write(
+                        f"[{finding['severity']}] {host_record['address']}: "
+                        f"{finding['title']} | {finding['evidence']} | "
+                        f"Уверенность: {finding['confidence']} | "
+                        f"Рекомендация: {finding['recommendation']}"
+                    )
+            if len(device_targets) == 1:
+                analyze_related = yes_no(
+                    f"Проанализировать ВЕСЬ захваченный трафик, где {device_targets[0]} "
+                    "является источником или получателем?"
+                )
+            else:
+                analyze_related = yes_no(
+                    f"Проанализировать весь захваченный трафик отдельно для каждого из "
+                    f"{len(device_targets)} устройств? Это может занять много времени."
+                )
+            if analyze_related:
+                for address in device_targets:
+                    report.section(f"TRAFFIC ASSOCIATED WITH {address}")
+                    for label, command in traffic_analysis_commands(str(pcap), address):
+                        report.stream_command(label, command, timeout=3600)
+            else:
+                report.write("Per-device traffic dissection declined; global capture analysis retained.")
 
         # Metasploit runs immediately after the fast (100-port) service inventory.
         # Optional full/UDP scans occur after it, so they cannot delay this stage.
