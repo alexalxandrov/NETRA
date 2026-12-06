@@ -21,7 +21,7 @@ def test_printer_classification_uses_service_and_device_identifier_evidence():
     assert classification["evidence_source_count"] >= 2
     assert any("printer" in item.lower() for item in classification["evidence"])
     assert result["service_interpretations"][0]["knowledge_name"] == "JetDirect/RAW printing"
-    assert "сетевой печати" in result["service_interpretations"][0]["knowledge_description"]
+    assert "сетевая печать" in result["service_interpretations"][0]["knowledge_description"]
 
 
 def test_camera_requires_more_than_a_generic_open_port_for_high_confidence():
