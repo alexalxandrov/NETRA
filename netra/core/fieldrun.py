@@ -33,8 +33,9 @@ from .device_analysis import (
     choose_analysis_targets, traffic_analysis_commands,
     summarize_device_findings,
 )
+from .dashboard import write_dashboard
 
-VERSION = "0.8.1"
+VERSION = "0.9.0"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -66,6 +67,8 @@ class Report:
         self.assessment_tag: str | None = None
         self.sudo_lease: SudoLease | None = None
         self.packet_detail = False
+        self.scan_coverage: dict[str, dict[str, str]] = {}
+        self.selected_hosts: list[str] = []
 
     def close(self) -> None:
         if self.assessment_store is not None and self.assessment_tag:
@@ -1632,6 +1635,10 @@ def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
         extended.extend(full_records)
         report.write(f"Полный TCP sweep exit={rc}; узлов в XML={len(full_records)}")
         render_nmap_scan_summary(report, "Полный TCP sweep 1–65535", full_records)
+        for address in hosts:
+            report.scan_coverage.setdefault(address, {})["tcp"] = (
+                "full 1-65535" if rc == 0 else f"failed (exit={rc})"
+            )
     if logged_yes_no(report, 
         f"Запустить полный UDP sweep портов 1–65535 для {len(hosts)} узлов? "
         "Это очень долгая проверка; UDP может занять десятки минут или часы."
@@ -1648,6 +1655,10 @@ def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
         extended.extend(udp_records)
         report.write(f"Полный UDP sweep exit={rc}; узлов в XML={len(udp_records)}")
         render_nmap_scan_summary(report, "Полный UDP sweep 1–65535", udp_records)
+        for address in hosts:
+            report.scan_coverage.setdefault(address, {})["udp"] = (
+                "full 1-65535" if rc == 0 else f"failed (exit={rc})"
+            )
     return extended
 
 
@@ -1754,7 +1765,7 @@ def write_summary(
         for script in host.get("host_scripts", []):
             report.write(f"  NSE {script.get('id', '')}: {script.get('output', '')}")
     report.write(f"Размер исходного PCAPNG: {pcap.stat().st_size if pcap.exists() else 0} байт")
-    report.write("Файлы сессии: report.txt и traffic_capture.pcapng.")
+    report.write("Файлы сессии: report.txt, traffic_capture.pcapng и network_map.html.")
     report.write("SQLite хранит метаданные пакетов, инвентарь, службы, сессии и доказательные находки отдельно от каталога сессии.")
     report.write("Признаки экспозиции и эвристики требуют проверки; сами по себе они не подтверждают CVE или компрометацию.")
     report.write("Не запускались exploit-модули, payload, подбор паролей, brute force, deauth, инъекции или DoS.")
@@ -1949,7 +1960,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         report.write("[DEBUG] sudo-ticket получен; фоновое обновление разрешений включено.")
     else:
         report.write("[WARNING] sudo недоступен; привилегированные операции могут завершаться ошибкой: " + sudo_message)
-    report.write("Output contract: report.txt + traffic_capture.pcapng; SQLite archive is stored outside the session folder.")
+    report.write("Output contract: report.txt + traffic_capture.pcapng + network_map.html; SQLite archive is stored outside the session folder.")
 
     try:
         store: Store | None = Store()
@@ -2041,6 +2052,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
     analyze_capture(report, pcap, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
 
     packet_summary: dict[str, Any] = {}
+    traffic_findings: list[dict[str, Any]] = []
     try:
         index_rc, packet_summary = index_capture(
             pcap, store, report, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials
@@ -2082,14 +2094,19 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         hosts = discover_hosts(report, scopes, interface)
         hosts = expand_targets_with_nse(report, scopes, interface, hosts)
         records = quick_port_scan(report, hosts)
+        report.scan_coverage = {
+            address: {"tcp": "top-100", "udp": "not scanned"}
+            for address in hosts
+        }
         potential_entry_points(report, records)
         persist_scan_results(report, store, run_tag, ", ".join(scopes), "fast-tcp-top-100", records, 0)
 
         device_targets, focused_mode = choose_analysis_targets(
             hosts,
-            lambda prompt: logged_yes_no(report, prompt),
             lambda prompt: logged_input(report, prompt),
+            records,
         )
+        report.selected_hosts = list(device_targets)
         analysis_records = records
         if focused_mode and device_targets:
             report.section("FOCUSED DEVICE ANALYSIS")
@@ -2106,6 +2123,10 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             deep_records = parse_nmap_xml(deep_xml)
             report.write(f"Полный TCP sweep: exit={deep_rc}; устройств в XML={len(deep_records)}")
             render_nmap_scan_summary(report, "Полный TCP sweep 1–65535", deep_records)
+            for address in device_targets:
+                report.scan_coverage.setdefault(address, {})["tcp"] = (
+                    "full 1-65535" if deep_rc == 0 else f"failed (exit={deep_rc})"
+                )
             persist_scan_results(
                 report, store, run_tag, ", ".join(device_targets),
                 "focused-full-tcp", deep_records, deep_rc,
@@ -2134,6 +2155,11 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             udp_records = parse_nmap_xml(udp_xml)
             report.write(f"UDP inventory: exit={udp_rc}; устройств в XML={len(udp_records)}")
             render_nmap_scan_summary(report, udp_label, udp_records)
+            udp_profile = "full 1-65535" if full_udp else "top-100"
+            for address in device_targets:
+                report.scan_coverage.setdefault(address, {})["udp"] = (
+                    udp_profile if udp_rc == 0 else f"failed (exit={udp_rc})"
+                )
             persist_scan_results(
                 report, store, run_tag, ", ".join(device_targets),
                 "focused-full-udp" if full_udp else "focused-udp-top-100",
@@ -2174,11 +2200,17 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         supplemental_services(report, analysis_records)
         nikto_checks(report, analysis_records)
         local_audit(report)
-        if focused_mode:
+        if focused_mode and device_targets:
             report.write(
                 "Дополнительные full TCP/UDP sweep пропущены: для выбранных устройств "
                 "уже выполнены полный TCP 1–65535 и UDP-профиль, выбранный оператором "
                 "(top-100 или полный диапазон 1–65535)."
+            )
+            extended_records = []
+        elif focused_mode:
+            report.write(
+                "Расширенные TCP/UDP sweep пропущены: оператор выбрал NONE; "
+                "сохранена только быстрая TCP-инвентаризация top-100."
             )
             extended_records = []
         else:
@@ -2208,6 +2240,29 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         report.write("По обнаруженным службам автоматические правила экспозиции не сработали; это не доказывает отсутствие уязвимостей.")
 
     write_summary(report, interface, scopes, hosts, records, pcap)
+    try:
+        dashboard_path = report.path.parent / "network_map.html"
+        dashboard_stats = write_dashboard(
+            dashboard_path,
+            version=VERSION,
+            run_tag=run_tag,
+            interface=interface,
+            scopes=scopes,
+            hosts=hosts,
+            records=records,
+            packet_summary=packet_summary,
+            findings=[*traffic_findings, *device_findings],
+            selected_hosts=report.selected_hosts,
+            scan_coverage=report.scan_coverage,
+        )
+        report.write(
+            f"Offline network dashboard: {dashboard_path} "
+            f"({dashboard_stats['bytes']:,} bytes; "
+            f"{dashboard_stats['hosts']} hosts; {dashboard_stats['flows']} flows)."
+        )
+        print(f"\033[92m[DASHBOARD]\033[0m {dashboard_path}", flush=True)
+    except Exception as exc:
+        report.write(f"Dashboard generation error: {type(exc).__name__}: {exc}")
     if store is not None:
         try:
             counts = store.counts()

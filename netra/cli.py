@@ -30,10 +30,11 @@ def create_run_dir(base: Path) -> Path:
 def banner() -> None:
     print(
         "\033[96m\033[1m"
+        "\033[92m"
         "╔══════════════════════════════════════════════════════════════════════╗\n"
-        "║  NETRA  //  FIELD NETWORK OBSERVATORY                               ║\n"
-        "║  CAPTURE  /  DPI  /  ASSET DISCOVERY  /  SERVICE AUDIT               ║\n"
-        f"║  TERMINAL CONTROL PLANE  ·  v{VERSION:<8}                              ║\n"
+        "║  N E T R A  //  NETWORK INTELLIGENCE GRID                           ║\n"
+        "║  [ CAPTURE ] [ DPI ] [ ASSET MAP ] [ FULL PORT AUDIT ]               ║\n"
+        f"║  CYBER OPERATIONS CONSOLE  ·  v{VERSION:<8}                              ║\n"
         "╚══════════════════════════════════════════════════════════════════════╝"
         "\033[0m"
     )
@@ -107,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         if report is not None:
             report.close()
         if run_dir is not None:
-            allowed = {"report.txt", "traffic_capture.pcapng"}
+            allowed = {"report.txt", "traffic_capture.pcapng", "network_map.html"}
             for item in run_dir.iterdir():
                 if item.name in allowed:
                     continue
@@ -122,6 +123,9 @@ def main(argv: list[str] | None = None) -> int:
     capture_path = run_dir / "traffic_capture.pcapng"
     print("\n\033[92mNETRA session completed.\033[0m")
     print(f"Report: {run_dir / 'report.txt'}")
+    dashboard_path = run_dir / "network_map.html"
+    if dashboard_path.exists():
+        print(f"\033[96mDashboard: {dashboard_path}\033[0m")
     if capture_path.exists():
         print(f"PCAPNG: {capture_path} ({capture_path.stat().st_size:,} bytes)")
     else:

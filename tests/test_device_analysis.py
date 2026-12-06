@@ -3,41 +3,70 @@ import pytest
 from netra.core.device_analysis import (
     choose_analysis_targets,
     packet_display_filter,
+    parse_asset_selection,
+    render_asset_selection,
     summarize_device_findings,
     traffic_analysis_commands,
 )
 
 
-def test_blank_ip_after_yes_selects_all_discovered_devices():
-    answers = iter([""])
-    selected, focused = choose_analysis_targets(
+def test_asset_selection_all_selects_every_discovered_host():
+    hosts = ["192.168.1.2", "192.168.1.20"]
+    assert parse_asset_selection("all", hosts) == hosts
+    assert parse_asset_selection("A", hosts) == hosts
+
+
+def test_asset_selection_supports_multiple_indices_and_ranges():
+    hosts = ["192.168.1.2", "192.168.1.20", "192.168.1.21", "192.168.1.22"]
+    assert parse_asset_selection("1,3", hosts) == [hosts[0], hosts[2]]
+    assert parse_asset_selection("2-4", hosts) == hosts[1:4]
+    assert parse_asset_selection("1,2-3,3", hosts) == hosts[:3]
+
+
+def test_asset_selection_none_disables_expensive_scan():
+    assert parse_asset_selection("none", ["192.168.1.2"]) == []
+
+
+@pytest.mark.parametrize("value", ["", "5", "0", "3-1", "1,,2", "router", "1-3,99"])
+def test_asset_selection_rejects_invalid_indices(value):
+    assert parse_asset_selection(value, ["192.168.1.2", "192.168.1.3"]) is None
+
+
+def test_asset_selector_prints_visible_device_inventory_and_selects_all(capsys):
+    answers = iter(["bad", "all"])
+    hosts, focused = choose_analysis_targets(
         ["192.168.1.20", "192.168.1.2"],
-        lambda prompt: True,
         lambda prompt: next(answers),
+        [
+            {
+                "address": "192.168.1.2",
+                "hostname": "router",
+                "mac": "00:11:22:33:44:55",
+                "vendor": "Example",
+                "services": [
+                    {"protocol": "tcp", "port": 80, "state": "open", "name": "http"}
+                ],
+            }
+        ],
     )
-    assert selected == ["192.168.1.2", "192.168.1.20"]
+    output = capsys.readouterr().out
+    assert hosts == ["192.168.1.2", "192.168.1.20"]
     assert focused is True
+    assert "DISCOVERED ASSET GRID" in output
+    assert "192.168.1.2" in output
+    assert "router" in output
+    assert "tcp/80" in output
+    assert "Неверный выбор" in output
 
 
-def test_no_to_specific_device_keeps_all_hosts_without_focus():
-    selected, focused = choose_analysis_targets(
-        ["192.168.1.20", "192.168.1.2"],
-        lambda prompt: False,
+def test_asset_selector_none_keeps_quick_inventory_only(capsys):
+    hosts, focused = choose_analysis_targets(
+        ["192.168.1.2"],
+        lambda prompt: "none",
     )
-    assert selected == ["192.168.1.2", "192.168.1.20"]
-    assert focused is False
-
-
-def test_specific_ip_must_be_in_discovered_inventory():
-    answers = iter(["192.168.1.99", "192.168.1.20"])
-    selected, focused = choose_analysis_targets(
-        ["192.168.1.20"],
-        lambda prompt: True,
-        lambda prompt: next(answers),
-    )
-    assert selected == ["192.168.1.20"]
-    assert focused is True
-
+    assert hosts == []
+    assert focused is True  # explicit NONE blocks the later all-host extended-scan fallback
+    assert "только быстрое обнаружение" in capsys.readouterr().out
 
 def test_packet_filter_matches_both_directions_for_ipv4_and_ipv6():
     assert "ip.addr == 192.0.2.10" in packet_display_filter("192.0.2.10")
@@ -65,13 +94,12 @@ def test_exposure_hypotheses_are_not_claimed_as_confirmed_vulnerabilities():
     assert "не подтверждена" in findings[0]["confidence"]
 
 
-def test_unscanned_ip_is_rejected_then_operator_can_select_valid_host(capsys):
-    answers = iter(["192.168.1.200", "192.168.1.2"])
+def test_invalid_selection_is_rejected_then_valid_index_is_accepted(capsys):
+    answers = iter(["99", "1"])
     selected, focused = choose_analysis_targets(
         ["192.168.1.2"],
-        lambda prompt: True,
         lambda prompt: next(answers),
     )
     assert selected == ["192.168.1.2"]
     assert focused is True
-    assert "не найден" in capsys.readouterr().out
+    assert "Неверный выбор" in capsys.readouterr().out
