@@ -29,8 +29,6 @@ def render_asset_selection(
         if item.get("address")
     }
     green, cyan, amber, reset = ("\033[92m", "\033[96m", "\033[93m", "\033[0m")
-        "\033[92m", "\033[96m", "\033[93m", "\033[0m"
-    )
     print()
     print(f"{cyan}╔══════════════════════════════════════════════════════════════════════════════════════╗")
     print(f"║  NETRA // DISCOVERED ASSET GRID                                      {len(hosts):>3} HOSTS  ║")
