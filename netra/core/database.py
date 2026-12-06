@@ -310,6 +310,79 @@ class Store:
         with self.connect() as db:
             return db.execute("SELECT * FROM sessions ORDER BY last_seen DESC LIMIT ?", (limit,)).fetchall()
 
+    def compare_inventory(self, hosts: list[dict]) -> list[dict]:
+        """Compare fresh Nmap observations with the existing local inventory."""
+        if not hosts:
+            return []
+        known_devices = {row["address"] for row in self.devices()}
+        known_services = {
+            (row["address"], row["protocol"], row["port"]): {
+                "state": row["state"], "name": row["name"] or "",
+                "product": row["product"] or "", "version": row["version"] or "",
+            }
+            for row in self.services(limit=100000)
+        }
+        findings: list[dict] = []
+        for host in hosts:
+            address = str(host.get("address", ""))
+            if not address:
+                continue
+            if address not in known_devices:
+                findings.append({
+                    "category": "inventory",
+                    "severity": "info",
+                    "title": "Обнаружено новое сетевое устройство",
+                    "confidence": "Высокая: IP отсутствовал в локальной истории NETRA",
+                    "evidence": (
+                        f"IP={address}; hostname={host.get('hostname') or 'не определён'}; "
+                        f"MAC={host.get('mac') or 'не определён'}"
+                    ),
+                    "recommendation": "Установить владельца устройства и проверить, ожидается ли его появление в сети.",
+                })
+            for service in host.get("services", []):
+                if service.get("state") != "open":
+                    continue
+                key = (address, service.get("protocol", "tcp"), int(service.get("port", 0)))
+                previous = known_services.get(key)
+                current = {
+                    "state": service.get("state", ""),
+                    "name": service.get("name", "") or "",
+                    "product": service.get("product", "") or "",
+                    "version": service.get("version", "") or "",
+                }
+                if previous is None:
+                    findings.append({
+                        "category": "inventory",
+                        "severity": "medium",
+                        "title": "Новая открытая сетевая служба",
+                        "confidence": "Высокая: служба не была записана в предыдущей инвентаризации",
+                        "evidence": (
+                            f"{address}:{key[2]}/{key[1]} {current['name']} "
+                            f"{current['product']} {current['version']}".strip()
+                        ),
+                        "recommendation": "Проверить назначение службы, необходимость доступности и правила межсетевого экрана.",
+                    })
+                    continue
+                changed = [
+                    field for field in ("name", "product", "version")
+                    if current[field] and current[field] != previous[field]
+                ]
+                if changed:
+                    findings.append({
+                        "category": "inventory",
+                        "severity": "info",
+                        "title": "Изменился fingerprint сетевой службы",
+                        "confidence": "Высокая: результат сканирования отличается от сохранённой записи",
+                        "evidence": (
+                            f"{address}:{key[2]}/{key[1]}; "
+                            f"раньше={previous['product']} {previous['version']} "
+                            f"({previous['name']}); сейчас={current['product']} "
+                            f"{current['version']} ({current['name']})"
+                        ),
+                        "recommendation": "Проверить, соответствует ли изменение плановому обновлению или перенастройке.",
+                    })
+        return findings
+
     def record_nmap_results(self, target: str, kind: str, hosts: list[dict],
                             exit_code: int, started_at: str):
         completed = datetime.now(timezone.utc).isoformat()
