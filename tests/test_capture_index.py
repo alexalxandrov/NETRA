@@ -43,8 +43,9 @@ def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypat
     assert packet["category"] == "dns"
     assert packet["dns_names"] == '["example.org"]'
     assert packet["tls_names"] == '["www.example.org"]'
-    assert "КАДР 1" in (tmp_path / "report.txt").read_text(encoding="utf-8")
     saved_report = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    diagnostics = (tmp_path / "diagnostics.log").read_text(encoding="utf-8")
+    assert "КАДР 1" in diagnostics
     assert "example.org" in saved_report
     assert "APPLICATION ACTIVITY" in saved_report
     assert "DNS:" in saved_report
