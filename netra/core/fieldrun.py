@@ -748,9 +748,20 @@ def restore_wifi(
         )
 
 
-def analyze_capture(report: Report, pcap: Path) -> dict[str, int]:
+def analyze_capture(
+    report: Report, pcap: Path, tls_keylog: Path | None = None
+) -> dict[str, int]:
     report.section("PHASE 2 — OFFLINE DPI AND PCAPNG ANALYSIS")
     results: dict[str, int] = {}
+    tshark_base = ["tshark", "-n"]
+    if tls_keylog is not None:
+        tshark_base.extend([
+            "-o", f"tls.keylog_file:{tls_keylog}",
+            "-o", "tcp.desegment_tcp_streams:TRUE",
+        ])
+        report.write("TLS session-key decryption enabled for offline dissection.")
+    else:
+        report.write("No TLS session keys supplied; encrypted payloads remain opaque.")
     jobs = [
         ("Protocol hierarchy", ["-q", "-z", "io,phs"]),
         ("TCP conversations", ["-q", "-z", "conv,tcp"]),
@@ -760,29 +771,19 @@ def analyze_capture(report: Report, pcap: Path) -> dict[str, int]:
     ]
     for label, args in jobs:
         results[label] = report.stream_command(
-            label, ["tshark", "-n", "-r", str(pcap), *args], timeout=1800,
+            label, [*tshark_base, "-r", str(pcap), *args], timeout=1800,
         )
-    results["Packet field index"] = report.stream_command(
-        "Packet index — addresses, protocols, ports, DNS/HTTP/TLS metadata",
-        [
-            "tshark", "-n", "-r", str(pcap), "-T", "fields",
-            "-E", "header=y", "-E", "separator=\t", "-E", "quote=d",
-            "-E", "occurrence=a",
-            "-e", "frame.number", "-e", "frame.time_epoch",
-            "-e", "eth.src", "-e", "eth.dst", "-e", "ip.src", "-e", "ip.dst",
-            "-e", "ipv6.src", "-e", "ipv6.dst", "-e", "frame.protocols",
-            "-e", "frame.len", "-e", "_ws.col.info", "-e", "tcp.srcport",
-            "-e", "tcp.dstport", "-e", "udp.srcport", "-e", "udp.dstport",
-            "-e", "dns.qry.name", "-e", "http.host", "-e", "http.request.uri",
-            "-e", "tls.handshake.extensions_server_name",
-        ], timeout=1800,
+    report.write(
+        "Полная индексация всех кадров в SQLite выполняется отдельным потоковым этапом; "
+        "дублировать каждую строку пакета в report.txt не требуется."
     )
     if yes_no(
-        "Включить подробную построчную расшифровку первых 3000 пакетов? Это может увеличить отчёт и занять время."
+        "Включить подробную построчную расшифровку первых 3000 пакетов? "
+        "Это может увеличить отчёт и занять время."
     ):
         results["Verbose packet dissection"] = report.stream_command(
             "Verbose packet dissection — first 3000 frames",
-            ["tshark", "-n", "-r", str(pcap), "-c", "3000", "-V"], timeout=1800,
+            [*tshark_base, "-r", str(pcap), "-c", "3000", "-V"], timeout=1800,
         )
     else:
         report.write("Verbose packet dissection skipped by operator.")
@@ -1375,7 +1376,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         return 3
 
     report.write(f"Capture stopped; exit={capture_rc}; PCAPNG size={pcap.stat().st_size} bytes.")
-    analyze_capture(report, pcap)
+    analyze_capture(report, pcap, tls_keylog=tls_keylog)
 
     packet_summary: dict[str, Any] = {}
     if store is not None:
@@ -1468,7 +1469,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             if analyze_related:
                 for address in device_targets:
                     report.section(f"TRAFFIC ASSOCIATED WITH {address}")
-                    for label, command in traffic_analysis_commands(str(pcap), address):
+                    for label, command in traffic_analysis_commands(str(pcap), address, tls_keylog=tls_keylog):
                         report.stream_command(label, command, timeout=3600)
             else:
                 report.write("Per-device packet dissection declined; global capture index remains available.")
