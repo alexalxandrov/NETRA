@@ -258,7 +258,7 @@ class Report:
     ) -> tuple[int, str, str]:
         """Capture parser output while displaying human-readable tool output live."""
         self.write(f"\n[COMMAND] {label}")
-        self.write("$ " + shlex.join(command))
+        self.write("$ " + shlex.join(redact_tshark_command(command)))
         print(f"\033[96m[RUN]\033[0m {label}")
         started = time.monotonic()
         started_at = dt.datetime.now().astimezone().isoformat()
