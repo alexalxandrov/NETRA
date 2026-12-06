@@ -68,5 +68,5 @@ def test_invalid_or_unscanned_ip_is_rejected():
         choose_analysis_targets(
             ["192.168.1.2"],
             lambda prompt: True,
-            lambda prompt: "192.168.1.200",
+            lambda prompt: next(iter(["192.168.1.200", "192.168.1.2"])),
         )
