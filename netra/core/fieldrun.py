@@ -2092,15 +2092,22 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         if timed_capture else None
     )
     monitor = select_capture_mode(interface, is_wireless)
-    detected_scopes = detect_scopes(report, interface)
-    scopes = select_scopes(report, detected_scopes)
-    topology = summarize_interface_topology(report, interface, scopes)
+    if monitor:
+        # Monitor mode has no assumed IP scope: there may be no association or DHCP lease.
+        scopes: list[str] = []
+        topology = summarize_interface_topology(report, interface, scopes)
+        report.write(
+            "Monitor-mode policy: no IPv4 subnet is inferred or scanned before an "
+            "operator-selected AP is identified and, for an open AP, explicitly joined."
+        )
+    else:
+        detected_scopes = detect_scopes(report, interface)
+        scopes = select_scopes(report, detected_scopes)
+        topology = summarize_interface_topology(report, interface, scopes)
     tls_keylog = prompt_tls_keylog(report)
-    wifi_credentials = prompt_wifi_credentials(report, monitor)
-    if wifi_credentials is not None:
-        profile = TsharkDecryptionProfile(wifi_credentials).start()
-        report.decryption_profile = profile
-        report.child_env = profile.env
+    wifi_credentials: tuple[str, str] | None = None
+    selected_wifi: dict | None = None
+    wifi_bssid: str | None = None
 
     report.write("SESSION CONFIGURATION")
     report.write(f"Интерфейс: {interface}")
@@ -2148,6 +2155,39 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         capture_monitor(report, interface, seconds, pcap)
         if monitor else capture_network(report, interface, seconds, pcap)
     )
+    if monitor:
+        selected_wifi = select_captured_network(report.wifi_networks)
+        if selected_wifi is not None:
+            wifi_bssid = str(selected_wifi["bssid"]).lower()
+            report.write(
+                "Selected Wi-Fi AP: "
+                f"SSID={selected_wifi.get('ssid') or '<hidden>'}; "
+                f"BSSID={wifi_bssid}; "
+                f"channel={selected_wifi.get('channel')}; "
+                f"security={selected_wifi.get('security')}; "
+                f"clients-observed={len(selected_wifi.get('clients', []))}."
+            )
+            report.write(
+                "Only captured frames for this BSSID will be used in the primary DPI/index summary."
+            )
+            wifi_credentials = prompt_wifi_credentials(report, True, selected_wifi)
+            if selected_wifi.get("is_open") and not wifi_credentials:
+                scopes = connect_to_open_access_point(report, interface, selected_wifi)
+                topology = summarize_interface_topology(report, interface, scopes)
+            elif not selected_wifi.get("is_open"):
+                report.write(
+                    "Protected AP selected: no association or active host scan will be attempted "
+                    "without operator-supplied credentials and successful legitimate association."
+                )
+        else:
+            report.write(
+                "No individual AP selected. The capture remains a passive multi-AP survey; "
+                "no association or IP-subnet discovery is attempted."
+            )
+        if wifi_credentials is not None:
+            profile = TsharkDecryptionProfile(wifi_credentials).start()
+            report.decryption_profile = profile
+            report.child_env = profile.env
     if not pcap.exists() or pcap.stat().st_size < 64:
         report.write(f"FATAL: capture did not produce a valid PCAPNG (exit={capture_rc}).")
         if store is not None:
@@ -2159,13 +2199,17 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         "Записать русское пояснение КАЖДОГО кадра в report.txt и выполнить TShark -V "
         "для всего файла? Это может создать очень большой отчёт и занять много времени."
     )
-    analyze_capture(report, pcap, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials)
+    analyze_capture(
+        report, pcap, tls_keylog=tls_keylog,
+        wifi_credentials=wifi_credentials, wifi_bssid=wifi_bssid,
+    )
 
     packet_summary: dict[str, Any] = {}
     traffic_findings: list[dict[str, Any]] = []
     try:
         index_rc, packet_summary = index_capture(
-            pcap, store, report, tls_keylog=tls_keylog, wifi_credentials=wifi_credentials
+            pcap, store, report, tls_keylog=tls_keylog,
+            wifi_credentials=wifi_credentials, wifi_bssid=wifi_bssid,
         )
         report.write(f"Полная индексация PCAPNG завершена, код TShark: {index_rc}.")
         if index_rc == 0:
