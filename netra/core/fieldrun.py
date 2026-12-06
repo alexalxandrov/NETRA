@@ -34,7 +34,7 @@ from .device_analysis import (
     summarize_device_findings,
 )
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -165,6 +165,7 @@ class Report:
         interrupt_on_timeout: bool = False,
         capture: bool = False,
         hide_machine_stdout: bool = False,
+        terminal_output: bool = True,
         disk_guard_path: Path | None = None,
         minimum_free_bytes: int = MIN_CAPTURE_FREE_BYTES,
     ) -> tuple[int, str, str, bool, bool]:
@@ -193,9 +194,12 @@ class Report:
         termination_deadline = 0.0
         deadline = time.monotonic() + timeout if timeout is not None else None
 
-        print(f"\n[TOOL OUTPUT] {label}")
-        if hide_machine_stdout:
-            print("[TOOL OUTPUT] Machine-readable stdout is retained in report.txt; raw XML is hidden.")
+        if terminal_output:
+            print(f"\n[TOOL OUTPUT] {label}")
+            if hide_machine_stdout:
+                print("[TOOL OUTPUT] Machine-readable stdout is retained in report.txt; raw XML is hidden.")
+        else:
+            print(f"\n[TOOL OUTPUT] {label} — подробный вывод сохраняется в report.txt; дублирование в терминал отключено.")
 
         try:
             while selector.get_map():
@@ -264,7 +268,7 @@ class Report:
                             buffers[channel].append(text)
                         if not capture:
                             self.write_raw(text)
-                        show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
+                        show_on_terminal = terminal_output and not (channel == "stdout" and hide_machine_stdout)
                         if show_on_terminal:
                             if separate_stderr and last_display_channel != channel:
                                 sys.stdout.write(f"\n[TOOL {channel.upper()}]\n")
@@ -279,7 +283,7 @@ class Report:
                                 buffers[channel].append(tail)
                             if not capture:
                                 self.write_raw(tail)
-                            show_on_terminal = not (channel == "stdout" and hide_machine_stdout)
+                            show_on_terminal = terminal_output and not (channel == "stdout" and hide_machine_stdout)
                             if show_on_terminal:
                                 if separate_stderr and last_display_channel != channel:
                                     sys.stdout.write(f"\n[TOOL {channel.upper()}]\n")
@@ -327,6 +331,7 @@ class Report:
         *, interrupt_on_timeout: bool = False,
         disk_guard_path: Path | None = None,
         minimum_free_bytes: int = MIN_CAPTURE_FREE_BYTES,
+        terminal_output: bool = True,
     ) -> int:
         self.write(f"\n[COMMAND] {label}")
         safe_command = shlex.join(redact_tshark_command(command))
@@ -354,6 +359,7 @@ class Report:
                 capture=False,
                 disk_guard_path=disk_guard_path,
                 minimum_free_bytes=minimum_free_bytes,
+                terminal_output=terminal_output,
             )
             if disk_guard_triggered:
                 error = f"capture stopped to preserve {minimum_free_bytes:,} bytes of free disk space"
@@ -437,6 +443,24 @@ def yes_no(prompt: str) -> bool:
         if value in {"n", "no", "н", "нет"}:
             return False
         print("Введите «да» или «нет». Пустой ответ не принимается.")
+
+
+
+
+def logged_yes_no(report: Report, prompt: str) -> bool:
+    """Ask an operator decision and persist both the question and answer."""
+    report.write(f"[OPERATOR PROMPT] {prompt}")
+    answer = yes_no(prompt)
+    report.write(f"[OPERATOR ANSWER] {'да' if answer else 'нет'}")
+    return answer
+
+
+def logged_input(report: Report, prompt: str) -> str:
+    """Read and persist a non-secret operator selection such as a discovered IP."""
+    report.write(f"[OPERATOR PROMPT] {prompt}")
+    value = input(prompt).strip()
+    report.write(f"[OPERATOR INPUT] {value if value else '<все обнаруженные устройства>'}")
+    return value
 
 
 def prompt_integer(prompt: str, minimum: int, maximum: int) -> int:
@@ -1012,7 +1036,7 @@ def analyze_capture(
         results["Verbose packet dissection"] = report.stream_command(
             "Полная структурная расшифровка ВСЕХ кадров TShark -V",
             [*tshark_base, "-r", str(pcap), "-V"],
-            timeout=7200, disk_guard_path=pcap.parent,
+            timeout=7200, disk_guard_path=pcap.parent, terminal_output=False,
         )
     elif yes_no(
         "Выполнить подробный TShark -V для первых 3000 кадров? "
@@ -1021,7 +1045,7 @@ def analyze_capture(
         results["Verbose packet dissection"] = report.stream_command(
             "Подробная структурная расшифровка первых 3000 кадров",
             [*tshark_base, "-r", str(pcap), "-c", "3000", "-V"],
-            timeout=1800, disk_guard_path=pcap.parent,
+            timeout=1800, disk_guard_path=pcap.parent, terminal_output=False,
         )
     else:
         report.write("Подробная структурная расшифровка TShark -V пропущена оператором.")
@@ -1592,7 +1616,7 @@ def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
     if not hosts:
         return []
     extended: list[dict[str, Any]] = []
-    if yes_no(
+    if logged_yes_no(report, 
         f"Запустить полный TCP sweep портов 1–65535 для {len(hosts)} узлов? Это долгая команда."
     ):
         command = [
@@ -1608,7 +1632,7 @@ def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
         extended.extend(full_records)
         report.write(f"Полный TCP sweep exit={rc}; узлов в XML={len(full_records)}")
         render_nmap_scan_summary(report, "Полный TCP sweep 1–65535", full_records)
-    if yes_no(
+    if logged_yes_no(report, 
         f"Запустить полный UDP sweep портов 1–65535 для {len(hosts)} узлов? "
         "Это очень долгая проверка; UDP может занять десятки минут или часы."
     ):
@@ -2061,7 +2085,11 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         potential_entry_points(report, records)
         persist_scan_results(report, store, run_tag, ", ".join(scopes), "fast-tcp-top-100", records, 0)
 
-        device_targets, focused_mode = choose_analysis_targets(hosts, yes_no)
+        device_targets, focused_mode = choose_analysis_targets(
+            hosts,
+            lambda prompt: logged_yes_no(report, prompt),
+            lambda prompt: logged_input(report, prompt),
+        )
         analysis_records = records
         if focused_mode and device_targets:
             report.section("FOCUSED DEVICE ANALYSIS")
@@ -2083,7 +2111,8 @@ def run_field_session(report: Report, output_dir: Path) -> int:
                 "focused-full-tcp", deep_records, deep_rc,
             )
 
-            full_udp = yes_no(
+            full_udp = logged_yes_no(
+                report,
                 f"Проверить ВСЕ UDP-порты 1–65535 на {len(device_targets)} выбранных устройствах? "
                 "Это существенно дольше top-100 и может занять десятки минут на узел."
             )
@@ -2114,12 +2143,14 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             potential_entry_points(report, analysis_records)
 
             if len(device_targets) == 1:
-                analyze_related = yes_no(
+                analyze_related = logged_yes_no(
+                    report,
                     f"Проанализировать ВЕСЬ захваченный трафик, где {device_targets[0]} "
                     "является источником ИЛИ получателем?"
                 )
             else:
-                analyze_related = yes_no(
+                analyze_related = logged_yes_no(
+                    report,
                     f"Проанализировать весь захваченный трафик отдельно для каждого из "
                     f"{len(device_targets)} устройств? Это займёт дополнительное время."
                 )
