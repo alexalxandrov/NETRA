@@ -1034,6 +1034,8 @@ def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
         root = ET.fromstring(xml_text)
     except ET.ParseError:
         return []
+    scaninfo = root.find("./scaninfo")
+    scan_protocol = scaninfo.get("protocol", "") if scaninfo is not None else ""
     records = []
     for host in root.findall("host"):
         address_element = next(
@@ -1056,13 +1058,24 @@ def parse_nmap_xml(xml_text: str) -> list[dict[str, Any]]:
         ]
         extra_port_states = []
         for extra in host.findall("./ports/extraports"):
+            reason_rows = [
+                {
+                    "reason": item.get("reason", ""),
+                    "count": int(item.get("count", "0") or 0),
+                    "protocol": item.get("proto", scan_protocol),
+                    "ports": item.get("ports", ""),
+                }
+                for item in extra.findall("extrareasons")
+            ]
+            protocol = next(
+                (item["protocol"] for item in reason_rows if item.get("protocol")),
+                scan_protocol,
+            )
             extra_port_states.append({
+                "protocol": protocol or "unknown",
                 "state": extra.get("state", ""),
                 "count": int(extra.get("count", "0") or 0),
-                "reasons": [
-                    {"reason": item.get("reason", ""), "count": int(item.get("count", "0") or 0)}
-                    for item in extra.findall("extrareasons")
-                ],
+                "reasons": reason_rows,
             })
         services = []
         for port in host.findall("./ports/port"):
@@ -1298,16 +1311,20 @@ def render_nmap_scan_summary(
         "unfiltered": "не фильтруется",
     }
     for host in records:
-        counts: dict[str, int] = {}
+        counts: dict[tuple[str, str], int] = {}
         for service in host.get("services", []):
+            protocol = str(service.get("protocol") or "unknown")
             state = str(service.get("state") or "unknown")
-            counts[state] = counts.get(state, 0) + 1
+            key = (protocol, state)
+            counts[key] = counts.get(key, 0) + 1
         for item in host.get("extra_port_states", []):
+            protocol = str(item.get("protocol") or "unknown")
             state = str(item.get("state") or "unknown")
-            counts[state] = counts.get(state, 0) + int(item.get("count") or 0)
-        state_text = ", ".join(
-            f"{state_ru.get(state, state)}: {count}"
-            for state, count in sorted(counts.items())
+            key = (protocol, state)
+            counts[key] = counts.get(key, 0) + int(item.get("count") or 0)
+        state_text = "; ".join(
+            f"{protocol.upper()} — {state_ru.get(state, state)}: {count}"
+            for (protocol, state), count in sorted(counts.items())
         ) or "сведения о состояниях портов отсутствуют"
         report.write(f"{label} — {host['address']}: {state_text}")
         for service in sorted(
@@ -1571,7 +1588,8 @@ def extended_scans(report: Report, hosts: list[str]) -> list[dict[str, Any]]:
         )
         full_records = parse_nmap_xml(xml)
         extended.extend(full_records)
-        report.write(f"Full TCP scan exit={rc}; hosts with XML={len(full_records)}")
+        report.write(f"Полный TCP sweep exit={rc}; узлов в XML={len(full_records)}")
+        render_nmap_scan_summary(report, "Полный TCP sweep 1–65535", full_records)
     if yes_no(
         f"Запустить полный UDP sweep портов 1–65535 для {len(hosts)} узлов? "
         "Это очень долгая проверка; UDP может занять десятки минут или часы."
@@ -2071,7 +2089,8 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             render_nmap_scan_summary(report, udp_label, udp_records)
             persist_scan_results(
                 report, store, run_tag, ", ".join(device_targets),
-                "focused-udp-top-100", udp_records, udp_rc,
+                "focused-full-udp" if full_udp else "focused-udp-top-100",
+                udp_records, udp_rc,
             )
             analysis_records = merge_service_records(records, deep_records, udp_records)
             potential_entry_points(report, analysis_records)
