@@ -104,3 +104,41 @@ def test_generic_data_payload_is_not_classified_as_normal():
         "src_port": 54628,
         "dst_port": 30196,
     }) == "unclassified_payload"
+
+
+def test_parser_extracts_extended_transport_http_tls_and_wifi_fields():
+    from netra.core.packet import EXTRA_FIELDS, parse_tshark_line
+
+    values = [
+        "42", "1765022400.0", "00:11:22:33:44:55", "aa:bb:cc:dd:ee:ff",
+        "192.0.2.10", "198.51.100.20", "", "", "eth:ip:tcp:http",
+        "512", "GET /index.html", "53000", "80", "", "",
+        "", "", "", "", "example.org", "www.example.org",
+    ]
+    extra = {name: "" for name in EXTRA_FIELDS}
+    extra.update({
+        "tcp.stream": "7",
+        "tcp.flags": "0x0018",
+        "ip.ttl": "64",
+        "http.host": "example.org",
+        "http.request.method": "GET",
+        "http.request.uri": "/index.html",
+        "http.response.code": "200",
+        "wlan.sa": "00:11:22:33:44:55",
+        "wlan.da": "aa:bb:cc:dd:ee:ff",
+        "wlan.bssid": "02:11:22:33:44:55",
+        "radiotap.dbm_antsignal": "-51",
+        "radiotap.channel.freq": "5180",
+    })
+    row = parse_tshark_line("\\t".join(values + [extra[name] for name in EXTRA_FIELDS]))
+
+    assert row["stream_id"] == "7"
+    assert row["tcp_flags"] == "0x0018"
+    assert row["ttl"] == "64"
+    assert row["http_hosts"] == ["example.org"]
+    assert row["http_methods"] == ["GET"]
+    assert row["http_uris"] == ["/index.html"]
+    assert row["http_status"] == ["200"]
+    assert row["wlan_bssid"] == "02:11:22:33:44:55"
+    assert row["wifi_signal"] == "-51"
+    assert row["wifi_frequency"] == "5180"
