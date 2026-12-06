@@ -83,6 +83,11 @@ class PacketAccumulator:
         self.dns_queries = Counter()
         self.tls_names = Counter()
         self.warnings = []
+        self.class_bytes = Counter()
+        # Keep a bounded top-flow candidate set so long captures do not grow
+        # memory linearly with every new 5-tuple.
+        self.flows: dict[tuple, list[int]] = {}
+        self.flow_tracking_truncated = False
         self.packet_count = 0
         self.byte_count = 0
 
@@ -93,7 +98,19 @@ class PacketAccumulator:
         bucket = classify_packet(row)
         self.protocols[protocol] += 1
         self.classes[bucket] += 1
+        length = max(0, int(row.get("length") or 0))
+        self.class_bytes[bucket] += length
         src, dst = row.get("src", ""), row.get("dst", "")
+        flow_key = (
+            src, row.get("src_port"), dst, row.get("dst_port"), protocol, bucket,
+        )
+        if flow_key in self.flows:
+            self.flows[flow_key][0] += 1
+            self.flows[flow_key][1] += length
+        elif len(self.flows) < 10000:
+            self.flows[flow_key] = [1, length]
+        else:
+            self.flow_tracking_truncated = True
         for address in (src, dst):
             try:
                 ipaddress.ip_address(address)
@@ -121,7 +138,36 @@ class PacketAccumulator:
             "bytes": self.byte_count,
             "protocols": self.protocols.most_common(30),
             "classes": self.classes.most_common(),
+            "class_bytes": self.class_bytes.most_common(),
+            "flow_tracking_truncated": self.flow_tracking_truncated,
             "hosts": self.hosts.most_common(100),
+            "top_flows": [
+                {
+                    "source": key[0], "source_port": key[1],
+                    "destination": key[2], "destination_port": key[3],
+                    "protocol": key[4], "classification": key[5],
+                    "packets": value[0], "bytes": value[1],
+                }
+                for key, value in sorted(
+                    self.flows.items(), key=lambda item: (item[1][1], item[1][0]),
+                    reverse=True,
+                )[:30]
+            ],
+            "unclassified_flows": [
+                {
+                    "source": key[0], "source_port": key[1],
+                    "destination": key[2], "destination_port": key[3],
+                    "protocol": key[4], "packets": value[0], "bytes": value[1],
+                }
+                for key, value in sorted(
+                    (
+                        (key, value) for key, value in self.flows.items()
+                        if key[5] == "unclassified_payload"
+                    ),
+                    key=lambda item: (item[1][1], item[1][0]),
+                    reverse=True,
+                )[:20]
+            ],
             "dns_queries": self.dns_queries.most_common(100),
             "tls_names": self.tls_names.most_common(100),
             "warnings": list(self.warnings),
@@ -143,6 +189,35 @@ def findings_from_packet_summary(summary: dict) -> list[dict[str, str]]:
             "confidence": "Средняя: классификация по протоколу/порту, содержимое не подтверждено",
             "evidence": f"Пакетов в классах plaintext: {classes['plaintext']}",
             "recommendation": "Проверить фактическое содержимое, заменить устаревшие протоколы защищёнными аналогами.",
+        })
+    if classes.get("unclassified_payload", 0):
+        sample_flows = summary.get("unclassified_flows", [])[:5]
+        flow_text = "; ".join(
+            f"{item['source']}:{item.get('source_port') or '?'} -> "
+            f"{item['destination']}:{item.get('destination_port') or '?'} "
+            f"({item['packets']} pkts/{item['bytes']} B)"
+            for item in sample_flows
+        ) or "потоки не удалось выделить"
+        findings.append({
+            "category": "traffic",
+            "severity": "info",
+            "title": "Обнаружена неинтерпретированная полезная нагрузка",
+            "confidence": (
+                "Высокая для факта классификации TShark как generic data; "
+                "смысл, шифрование и безопасность содержимого не установлены"
+            ),
+            "evidence": (
+                f"Кадров с классификацией unclassified_payload: "
+                f"{classes['unclassified_payload']}; байт: "
+                f"{dict(summary.get('class_bytes', [])).get('unclassified_payload', 0)}. "
+                f"Примеры потоков: {flow_text}"
+            ),
+            "recommendation": (
+                "Сопоставить адреса и порты с владельцами процессов через ss/lsof; "
+                "учесть неполный захват TCP-сеанса. При необходимости исследовать поток "
+                "с подходящим dissector или предоставить корректные ключи сессии. "
+                "Не считать generic data доказательством шифрования или вредоносной активности."
+            ),
         })
     if classes.get("critical", 0):
         findings.append({
@@ -184,6 +259,23 @@ def render_intelligence(report, summary: dict, findings: list[dict]) -> None:
     report.write("Категории анализа:")
     for name, count in summary.get("classes", []):
         report.write(f"  {name}: {count}")
+    report.write("Байты по категориям:")
+    for name, count in summary.get("class_bytes", []):
+        report.write(f"  {name}: {count} байт")
+    if summary.get("flow_tracking_truncated"):
+        report.write(
+            "Внимание: достигнут лимит 10000 уникальных потоков; "
+            "счётчики по уже сохранённым потокам продолжают обновляться, "
+            "но новые уникальные потоки не включаются в top-flow таблицу."
+        )
+    report.write("Наиболее объёмные сетевые потоки (до 30):")
+    for item in summary.get("top_flows", []):
+        report.write(
+            f"  {item['source']}:{item.get('source_port') or '?'} -> "
+            f"{item['destination']}:{item.get('destination_port') or '?'} "
+            f"{item['protocol']}/{item['classification']}: "
+            f"{item['packets']} пакетов, {item['bytes']} байт"
+        )
     report.write("Частые DNS-имена:")
     for name, count in summary.get("dns_queries", [])[:30]:
         report.write(f"  {name}: {count}")

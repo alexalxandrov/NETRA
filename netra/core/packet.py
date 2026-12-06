@@ -41,6 +41,9 @@ def classify_packet(row: dict) -> str:
         return "warning"
     if protocol in {"telnet", "ftp", "ftp-data", "pop", "pop3", "imap", "smtp"} or ports & {21, 23, 25, 110, 143}:
         return "plaintext"
+    # A generic data record on TCP/443 is still not proof that TLS was decoded.
+    if protocol == "data" or "data" in stack:
+        return "unclassified_payload"
     if protocol in {"arp", "rarp"} or "arp" in stack:
         return "arp"
     if protocol in {"dns", "mdns", "llmnr", "nbns"} or stack & {"dns", "mdns", "llmnr", "nbns"}:

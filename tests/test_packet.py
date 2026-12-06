@@ -94,3 +94,13 @@ def test_parser_extracts_dns_and_tls_metadata_columns():
     row = parse_tshark_line("\t".join(values))
     assert row["dns_names"] == ["example.org", "cdn.example.org"]
     assert row["tls_names"] == ["www.example.org"]
+
+
+def test_generic_data_payload_is_not_classified_as_normal():
+    from netra.core.packet import classify_packet
+    assert classify_packet({
+        "protocol": "data",
+        "protocol_stack": "eth:ethertype:ip:tcp:data",
+        "src_port": 54628,
+        "dst_port": 30196,
+    }) == "unclassified_payload"

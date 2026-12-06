@@ -100,3 +100,10 @@ The installer installs the base capture stack. On first run, NETRA inventories t
     python -m build
 
 NETRA is an evidence collection and defensive assessment aid, not a guarantee of complete visibility or a vulnerability verdict.
+
+
+## 0.6.1 — discovery evidence and undecoded payloads
+
+Host discovery now accepts only explicit alive-host lines from `fping -a` stdout and valid address/MAC rows from `arp-scan` stdout. Error output is retained as diagnostics but can never add an IP address to the live-host inventory.
+
+TShark's generic `data` classification is reported separately as `unclassified_payload`, not as ordinary traffic. The report provides bounded top-flow metadata (endpoints, ports, packet counts and bytes) without dumping payload bytes. This classification does not imply encryption, maliciousness or compromise.
