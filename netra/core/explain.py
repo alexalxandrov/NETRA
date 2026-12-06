@@ -52,6 +52,13 @@ PROTOCOL_RU = {
     "pop": "POP — получение электронной почты",
     "pop3": "POP3 — получение электронной почты",
     "data": "полезная нагрузка, которую текущий dissector не разобрал",
+    "quic": "QUIC — защищённый транспорт поверх UDP",
+    "eapol": "EAPOL — обмен аутентификацией доступа к сети",
+    "wlan": "IEEE 802.11 — кадр беспроводной сети Wi-Fi",
+    "radiotap": "Radiotap — радиометаданные кадра Wi-Fi",
+    "dhcpv6": "DHCPv6 — выдача IPv6-конфигурации",
+    "ntp": "NTP — синхронизация системного времени",
+    "ssdp": "SSDP — обнаружение UPnP-устройств",
 }
 
 CLASS_RU = {
@@ -120,13 +127,44 @@ def explain_packet(row: dict) -> str:
         pieces.append("HTTP-методы: " + ", ".join(map(str, row["http_methods"])))
     if row.get("http_status"):
         pieces.append("HTTP-коды ответа: " + ", ".join(map(str, row["http_status"])))
+    if row.get("http_uris"):
+        pieces.append("HTTP URI: " + ", ".join(map(str, row["http_uris"])))
+    if row.get("dns_query_types"):
+        pieces.append("типы DNS-запросов: " + ", ".join(map(str, row["dns_query_types"])))
+    if row.get("dns_response_codes"):
+        pieces.append("коды DNS-ответов: " + ", ".join(map(str, row["dns_response_codes"])))
+    if row.get("tls_versions"):
+        pieces.append("версии TLS в записях: " + ", ".join(map(str, row["tls_versions"])))
+    if row.get("tls_handshake_types"):
+        pieces.append("типы TLS handshake: " + ", ".join(map(str, row["tls_handshake_types"])))
+    if row.get("quic_versions"):
+        pieces.append("версии QUIC: " + ", ".join(map(str, row["quic_versions"])))
+    if row.get("tcp_flags"):
+        pieces.append(f"TCP-флаги: {row['tcp_flags']}")
+    if row.get("ttl"):
+        pieces.append(f"TTL / Hop Limit: {row['ttl']}")
+    if row.get("tcp_window"):
+        pieces.append(f"TCP window: {row['tcp_window']}")
+    if row.get("tcp_payload_length"):
+        pieces.append(f"полезная нагрузка TCP: {row['tcp_payload_length']} байт")
+    if row.get("udp_length"):
+        pieces.append(f"длина UDP-дейтаграммы: {row['udp_length']} байт")
+    if row.get("icmp_type"):
+        pieces.append(f"тип ICMP: {row['icmp_type']}")
+    if row.get("arp_opcode"):
+        pieces.append(f"операция ARP: {row['arp_opcode']}")
     if row.get("wlan_sa") or row.get("wlan_da") or row.get("wlan_bssid"):
         pieces.append(
             "Wi-Fi: "
             f"SA={row.get('wlan_sa') or '?'} "
             f"DA={row.get('wlan_da') or '?'} "
-            f"BSSID={row.get('wlan_bssid') or '?'}"
+            f"BSSID={row.get('wlan_bssid') or '?'} "
+            f"subtype={row.get('wlan_subtype') or '?'} "
+            f"protected={row.get('wlan_protected') or '?'} "
+            f"sequence={row.get('wlan_sequence') or '?'}"
         )
+    if row.get("eapol_type"):
+        pieces.append(f"EAPOL type: {row['eapol_type']}")
     if row.get("wifi_signal") not in (None, ""):
         pieces.append(f"уровень радиосигнала: {row['wifi_signal']} dBm")
     if row.get("wifi_frequency") not in (None, ""):
