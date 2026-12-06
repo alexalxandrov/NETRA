@@ -17,7 +17,7 @@ from .explain import explain_packet
 
 def index_capture(
     pcap: Path,
-    store: Store,
+    store: Store | None,
     report,
     *,
     tls_keylog: Path | None = None,
@@ -93,8 +93,9 @@ def index_capture(
                     report.write_raw("\n".join(detail_batch) + "\n")
                     detail_batch.clear()
                 if len(batch) >= batch_size:
-                    store.packet_many(batch)
-                    store.observe_arp_devices(batch)
+                    if store is not None:
+                        store.packet_many(batch)
+                        store.observe_arp_devices(batch)
                     stored += len(batch)
                     batch.clear()
                 if accumulator.packet_count and accumulator.packet_count % 50000 == 0:
@@ -147,8 +148,9 @@ def index_capture(
         stderr = stderr_file.read().decode("utf-8", "replace")
 
     if batch:
-        store.packet_many(batch)
-        store.observe_arp_devices(batch)
+        if store is not None:
+            store.packet_many(batch)
+            store.observe_arp_devices(batch)
         stored += len(batch)
     if detail_batch:
         report.write_raw("\n".join(detail_batch) + "\n")
@@ -157,7 +159,10 @@ def index_capture(
     report.write(f"TShark indexing exit code: {rc}")
     if interrupted:
         report.write("Индексация прервана оператором; в SQLite сохранена обработанная часть захвата.")
-    report.write(f"Packets written to SQLite: {stored}")
+    if store is not None:
+        report.write(f"Packets written to SQLite: {stored}")
+    else:
+        report.write(f"Пакетов проанализировано без SQLite: {stored}")
     report.write(f"Bytes represented by packet metadata: {summary['bytes']}")
     if stderr.strip():
         report.write("TShark indexing diagnostics:")
