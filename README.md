@@ -1,4 +1,4 @@
-# NETRA 0.9.2
+# NETRA 0.9.3
 
 NETRA — Network Environment Tracking & Reconnaissance Archive — is a terminal-native network capture, DPI and authorized local-network assessment console for Kali Linux and Debian. Device inventory, scan coverage, traffic summaries and findings are visualized directly in the terminal; NETRA does not generate HTML or require a browser.
 
@@ -30,18 +30,19 @@ All yes/no questions require \`да\` or \`нет\`. Pressing Enter without an a
 
 ## Session artifacts
 
-Each successful run directory contains only:
+Each successful run directory contains:
 
-- `report.txt` — command lines, stdout/stderr, exit codes, timings, tool inventory, local diagnostics, packet analysis and reconnaissance results.
-- `traffic_capture.pcapng` — original packet capture.
+- report.txt — concise run summary, scope, findings, coverage and cross-source conclusions.
+- traffic_capture.pcapng — original packet capture and raw evidence.
+- diagnostics.log — verbose tool stdout/stderr, airodump CSV/NETXML and optional per-frame explanations.
 
-The visual interface is rendered in the live terminal and is not saved as a separate file. No HTML, browser dashboard, JSON inventory or debug sidecar is generated in the session directory. Nmap XML is parsed in memory and its structured evidence is included in the report. Temporary working files are created only under the system temporary directory and removed after use.
+The terminal is the only user interface. Large tool transcripts and frame-by-frame details are intentionally kept out of the concise report. SQLite stores parsed metadata for every indexed frame under the session run_tag; the PCAPNG remains the source of truth for packet payload evidence.
 
 The session directory is created under the results directory explicitly supplied during interactive setup. Packet captures and reports can contain sensitive network information.
 
 ## Wi-Fi monitor mode and application activity
 
-Monitor mode is a passive RF survey first. It lists access points observed during the time-limited capture and allows the operator to focus the saved PCAPNG on a selected BSSID. It does not require the adapter to have an IPv4 address or be associated with a network.
+Monitor mode is a passive RF survey first. It lists access points observed during the time-limited capture and allows the operator to focus the saved PCAPNG on a selected BSSID. It does not require the adapter to have an IPv4 address or be associated with a network. If the airodump CSV is absent or incomplete, NETRA reconstructs a minimal SSID/BSSID/client inventory from 802.11 management frames in the saved PCAPNG.
 
 For an open AP, association is optional and requires explicit confirmation that the operator owns the network or has permission to assess it. NETRA then requests a separate confirmation before joining. A successful join may provide an IPv4 scope for the normal explicitly approved host inventory. If joining fails or DHCP does not provide an eligible scope, NETRA does not substitute a guessed subnet.
 
@@ -211,3 +212,38 @@ TShark's generic `data` classification is reported separately as `unclassified_p
 - Nmap XML parsing now retains host state/reason, OS-match accuracy, service detection method/confidence, CPE identifiers and host/port NSE script output.
 - The final report now includes a Russian-language device-by-device inventory with open ports, service/product/version, CPE and NSE evidence. NETRA-authored report headings and severity labels are localized; raw third-party utility output and technical identifiers remain unchanged.
 - A failed apt-get update now stops package installation instead of attempting to install against stale indexes.
+
+
+## 0.9.3 deep evidence analysis
+
+NETRA correlates the PCAPNG capture, Wi-Fi AP inventory, per-run MAC observations, local OUI vendor results and active Nmap inventory under one unique run_tag. The same ID is stored with packet rows, AP/MAC observations, scan-run records, assessments and findings, so one session can be distinguished from older captures and scans.
+
+The streaming DPI indexer intersects its core fields and up to 1,500 additional metadata fields with the field registry advertised by the installed TShark build. It covers broad protocol families including IP/TCP/UDP, DNS, TLS, HTTP, Wi-Fi, DHCP, LLDP/CDP, SNMP, SMB, SIP, MQTT, NTP, STUN, industrial protocols and more when the local dissector supports them. Credential-bearing fields and raw payload blobs are excluded from the metadata index. Unsupported optional fields are skipped rather than invalidating the full index. IEEE 802.11 frames use wlan.sa, wlan.da, wlan.ta, wlan.ra and wlan.bssid when Ethernet/IP addresses are absent. Management, control, data and EAPOL traffic are classified separately. Every indexed frame retains decoded metadata in SQLite; raw payload remains in PCAPNG.
+
+Hardware identification uses installed local vendor sources where available: Wireshark manuf, Nmap MAC-prefix databases and IEEE OUI/IAB files from ieee-data. OUI identifies an address-allocation vendor, not an exact hardware model. Device-role/model hypotheses need additional evidence such as DHCP vendor class, LLDP/CDP, SNMP, UPnP/SSDP, service fingerprints and hostnames. Evidence and confidence are reported separately.
+
+The dissector layer cannot decrypt WPA/WPA2/WPA3, TLS or QUIC by itself. WPA analysis needs the matching key and captured handshake; TLS needs session secrets. Unsupported or proprietary protocols remain opaque. No analyser can explain bytes that were not captured or are cryptographically inaccessible.
+
+### Offline analysis — no Ollama, no cloud, no external AI
+
+NETRA does not connect to Ollama, cloud AI APIs, hosted inference, or external analysis services. This 0.9.3 build does not invoke a neural model; interpretation runs locally through Wireshark/TShark dissectors, protocol-specific parsers, deterministic classification rules, local vendor databases, Nmap/Metasploit results and run-scoped SQLite correlation.
+
+The analysis engine must distinguish:
+- **Observed fact** — a field decoded from a captured frame, an AP/client observation, a local OUI record, or a scanner result.
+- **Correlation** — multiple independent observations linked to the same run, MAC, BSSID, IP, hostname or service.
+- **Hypothesis** — a probable device role, protocol behaviour or security issue with explicit confidence and supporting evidence.
+- **Unknown / unavailable** — data not present in the capture, not decoded by the installed dissector, hidden by encryption, or not attributable with sufficient confidence.
+
+No program can literally decode every byte or identify every physical device. WPA/WPA2/WPA3, TLS and QUIC payloads remain cryptographically protected unless the appropriate keys and capture context are available. A manufacturer OUI identifies an address allocation, not a specific model. Proprietary or unsupported protocols must be reported as unknown rather than guessed.
+
+The report is intentionally compact. Full packet metadata remains indexed in the local SQLite archive under the exact run_tag; original payload evidence remains in traffic_capture.pcapng; verbose subprocess output and optional per-frame explanations are stored in diagnostics.log. The terminal displays progress for capture, parsing/indexing, correlation, vendor enrichment and each external scanner stage.
+
+### Metasploit policy
+
+Metasploit includes allowlisted auxiliary/scanner modules for HTTP/HTTPS, SSH, SMB, FTP, SMTP, Telnet, MySQL, PostgreSQL, RDP, Microsoft SQL Server, SNMP, VNC, Redis, LDAP and NFS. HTTP checks include version, headers, OPTIONS, title and robots.txt; SMB share enumeration is read-only and separately consented. SMB MS17-010 indicator checking is offered separately and requires separate operator confirmation. NETRA rejects non-scanner module names in its resource-script builder. It does not run exploit modules, payloads, persistence, brute force, credential guessing, deauthentication or denial-of-service actions.
+
+### Progress and diagnostics
+
+Subprocess stages display elapsed-time/output progress; PCAP indexing displays a frame counter and percentage when capinfos provides a total. report.txt avoids embedding large Nmap XML, tool transcripts and per-frame dumps. Those are retained in diagnostics.log where applicable.
+
+The repository ignores local REPORTS directories, PCAP/PCAPNG, SQLite and diagnostics artifacts. Do not commit real network captures or generated reports.

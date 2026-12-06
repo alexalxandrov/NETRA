@@ -34,9 +34,12 @@ from .device_analysis import (
     summarize_device_findings,
 )
 from .terminal_ui import render_terminal_overview
-from .wifi import parse_airodump_csv, select_captured_network
+from .wifi import parse_airodump_csv, select_captured_network, discover_networks_from_pcap
+from .vendor import OUIResolver
+from .correlation import correlate_evidence, render_correlation_report
+from .metasploit import plan_safe_auxiliaries, plan_safe_vulnerability_checks, build_resource_script
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -62,6 +65,10 @@ class Report:
     def __init__(self, path: Path):
         self.path = path
         self.stream: TextIO = path.open("w", encoding="utf-8", errors="replace", buffering=1)
+        self.details_path = path.with_name("diagnostics.log")
+        self.details_stream: TextIO = self.details_path.open(
+            "w", encoding="utf-8", errors="replace", buffering=1
+        )
         self.child_env: dict[str, str] | None = None
         self.decryption_profile: TsharkDecryptionProfile | None = None
         self.assessment_store: Store | None = None
@@ -94,6 +101,8 @@ class Report:
             self.sudo_lease = None
         self.stream.flush()
         self.stream.close()
+        self.details_stream.flush()
+        self.details_stream.close()
         if self.decryption_profile is not None:
             self.decryption_profile.close()
             self.decryption_profile = None
@@ -106,10 +115,10 @@ class Report:
         self.stream.flush()
 
     def write_raw(self, value: str) -> None:
-        """Write tool output verbatim to the report without adding line breaks."""
+        """Write verbose/raw evidence to diagnostics.log, keeping report.txt concise."""
         if value:
-            self.stream.write(value)
-            self.stream.flush()
+            self.details_stream.write(value)
+            self.details_stream.flush()
 
     def write_live(self, value: str) -> None:
         """Write a structured summary to the report and mirror it to the terminal."""
@@ -177,7 +186,7 @@ class Report:
         terminate_grace_seconds: int = 5,
         kill_grace_seconds: int = 5,
     ) -> tuple[int, str, str, bool, bool]:
-        """Relay child output live, retain it in the report, and optionally return it."""
+        """Relay child output live, retain raw output in diagnostics.log, optionally return it."""
         selector = selectors.DefaultSelector()
         channels: dict[str, object] = {}
         decoders: dict[str, object] = {}
@@ -200,18 +209,30 @@ class Report:
         disk_guard_triggered = False
         termination_stage = 0
         termination_deadline = 0.0
-        deadline = time.monotonic() + timeout if timeout is not None else None
+        stage_started = time.monotonic()
+        deadline = stage_started + timeout if timeout is not None else None
+        last_progress = stage_started
 
         if terminal_output:
             print(f"\n[TOOL OUTPUT] {label}")
             if hide_machine_stdout:
-                print("[TOOL OUTPUT] Machine-readable stdout is retained in report.txt; raw XML is hidden.")
+                print("[TOOL OUTPUT] Machine-readable stdout is retained in diagnostics.log; raw XML is hidden.")
         else:
-            print(f"\n[TOOL OUTPUT] {label} — подробный вывод сохраняется в report.txt; дублирование в терминал отключено.")
+            print(f"\n[TOOL OUTPUT] {label} — подробный вывод сохраняется в diagnostics.log; дублирование в терминал отключено.")
 
         try:
             while selector.get_map() or proc.poll() is None:
                 now = time.monotonic()
+                if now - last_progress >= 1.0 and sys.stdout.isatty():
+                    elapsed = now - stage_started
+                    clock = f"{elapsed:.0f}/{timeout}s" if timeout is not None else f"{elapsed:.0f}s elapsed"
+                    status = (
+                        f"\r[PROGRESS] {label[:38]:<38} | {clock:<12} | "
+                        f"stdout {byte_counts['stdout']:,} B / stderr {byte_counts['stderr']:,} B"
+                    )
+                    sys.stdout.write(status[:150])
+                    sys.stdout.flush()
+                    last_progress = now
                 if termination_stage == 0 and deadline is not None and now >= deadline:
                     timed_out = True
                     termination_stage = 1
@@ -427,11 +448,24 @@ class Report:
         except OSError as exc:
             error = f"{type(exc).__name__}: {exc}"
 
-        self.write("[STDOUT]")
-        self.write(stdout.rstrip("\n") if stdout else "(empty)")
+        self.write_raw(f"\n\n===== {label} / STDOUT ({len(stdout.encode('utf-8', 'replace')):,} bytes) =====\n")
+        if stdout:
+            self.write_raw(stdout if stdout.endswith("\n") else stdout + "\n")
         if stderr:
-            self.write("[STDERR]")
-            self.write(stderr.rstrip("\n"))
+            self.write_raw(f"\n===== {label} / STDERR ({len(stderr.encode('utf-8', 'replace')):,} bytes) =====\n")
+            self.write_raw(stderr if stderr.endswith("\n") else stderr + "\n")
+        self.write(
+            f"[DETAILS] Полный stdout/stderr сохранён в {self.details_path.name}; "
+            f"объём: {len(stdout.encode('utf-8', 'replace')) + len(stderr.encode('utf-8', 'replace')):,} байт."
+        )
+        if stdout and not machine_xml:
+            preview = "\n".join(stdout.splitlines()[:10])
+            if preview:
+                self.write("Предпросмотр stdout (неполный):")
+                self.write(preview[:1800])
+        if stderr:
+            self.write("Предпросмотр stderr (неполный):")
+            self.write("\n".join(stderr.splitlines()[:6])[:900])
         self.write(
             f"[RESULT] {label}: exit={rc}; duration={time.monotonic()-started:.2f}s; "
             f"started={started_at}; finished={dt.datetime.now().astimezone().isoformat()}"
@@ -952,10 +986,19 @@ def capture_monitor(report: Report, interface: str, seconds: int | None, pcap: P
                             )
                     report.wifi_networks = list(existing.values())
                 report.section(f"PASSIVE WI-FI INVENTORY — {path.name}")
-                report.write(csv_text)
+                report.write(f"Разобрано точек доступа: {len(parsed_networks)}.")
+                for network in parsed_networks[:100]:
+                    report.write(
+                        f"AP {network.get('ssid') or '<hidden>'} | {network['bssid']} | "
+                        f"CH={network.get('channel') or '?'} | "
+                        f"{network.get('security') or 'UNKNOWN'} | "
+                        f"clients={len(network.get('clients', []))}"
+                    )
+                report.write_raw(f"\n===== RAW AIRODUMP CSV: {path.name} =====\n{csv_text}\n")
             for path in sorted(work.glob("survey-*.netxml")):
-                report.section(f"PASSIVE WI-FI NETXML — {path.name}")
-                report.write(path.read_text(encoding="utf-8", errors="replace"))
+                xml_text = path.read_text(encoding="utf-8", errors="replace")
+                report.write(f"Дополнительные NETXML-свидетельства сохранены в diagnostics.log: {path.name} ({len(xml_text):,} символов).")
+                report.write_raw(f"\n===== RAW AIRODUMP NETXML: {path.name} =====\n{xml_text}\n")
             caps = sorted(work.glob("survey-*.cap"))
             if caps:
                 capture_source = caps[0]
@@ -1484,49 +1527,70 @@ def potential_entry_points(report: Report, records: list[dict[str, Any]]) -> Non
 
 
 def metasploit_checks(report: Report, records: list[dict[str, Any]]) -> None:
+    """Run only allowlisted auxiliary scanners after explicit operator approval."""
     if not shutil.which("msfconsole"):
-        report.write("Metasploit not installed; version-only checks skipped.")
+        report.write("Metasploit not installed; auxiliary checks skipped.")
         return
-    modules = {
-        "http": "auxiliary/scanner/http/http_version",
-        "https": "auxiliary/scanner/http/http_version",
-        "ssh": "auxiliary/scanner/ssh/ssh_version",
-        "smb": "auxiliary/scanner/smb/smb_version",
-    }
-    tasks = {
-        (modules[service["name"].lower()], host["address"], service["port"])
-        for host in records
-        for service in host["services"]
-        if service["state"] == "open" and service["protocol"] == "tcp"
-        and service["name"].lower() in modules
-    }
-    if not tasks:
-        report.write("No HTTP/SSH/SMB endpoints for Metasploit version modules.")
-        return
-    if not yes_no(
-        f"Запустить Metasploit version-only auxiliary checks ({len(tasks)} служб)? Это может занять время."
-    ):
-        report.write("Metasploit checks declined.")
-        return
-    commands = []
-    for module, host, port in sorted(tasks):
-        commands.extend([
-            f"use {module}", f"set RHOSTS {host}", f"set RPORT {port}",
-            "set THREADS 8", "run", "back",
-        ])
-    commands.append("exit -y")
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", prefix="netra-msf-", suffix=".rc", delete=False,
-    ) as stream:
-        stream.write("\n".join(commands) + "\n")
-        resource = Path(stream.name)
-    try:
-        report.stream_command(
-            "Metasploit auxiliary version identification only",
-            ["msfconsole", "-q", "-r", str(resource)], timeout=3600,
+
+    tasks = plan_safe_auxiliaries(records)
+    if tasks:
+        report.section("METASPLOIT — SAFE AUXILIARY SERVICE IDENTIFICATION")
+        report.write(f"Подготовлено безопасных auxiliary scanner-задач: {len(tasks)}.")
+        for module, host, port in tasks[:40]:
+            report.write(f"  {module} -> {host}:{port}")
+        if len(tasks) > 40:
+            report.write(f"  … ещё {len(tasks) - 40} задач в diagnostics.log.")
+        if yes_no(
+            f"Запустить {len(tasks)} Metasploit auxiliary scanner-проверок версий/конфигураций "
+            "на устройствах текущей разрешённой области?"
+        ):
+            commands = build_resource_script(tasks)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", prefix="netra-msf-safe-", suffix=".rc", delete=False,
+            ) as stream:
+                stream.write("\n".join(commands) + "\n")
+                resource = Path(stream.name)
+            try:
+                report.stream_command(
+                    "Metasploit allowlisted auxiliary service identification",
+                    ["msfconsole", "-q", "-r", str(resource)], timeout=2400,
+                )
+            finally:
+                resource.unlink(missing_ok=True)
+        else:
+            report.write("Metasploit auxiliary identification declined.")
+    else:
+        report.write("No supported service endpoints for the configured Metasploit auxiliary scanners.")
+
+    vuln_tasks = plan_safe_vulnerability_checks(records)
+    if vuln_tasks:
+        report.section("METASPLOIT — NON-DESTRUCTIVE VULNERABILITY CHECKS")
+        report.write(
+            "Доступны только ограниченные scanner-модули проверки признаков уязвимости; "
+            "exploit-модули, payload, brute force и изменение состояния цели запрещены."
         )
-    finally:
-        resource.unlink(missing_ok=True)
+        for module, host, port in vuln_tasks:
+            report.write(f"  {module} -> {host}:{port}")
+        if yes_no(
+            f"Отдельно выполнить {len(vuln_tasks)} неразрушающих Metasploit scanner-проверок "
+            "(например SMB MS17-010) на разрешённых целях?"
+        ):
+            commands = build_resource_script(vuln_tasks)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", prefix="netra-msf-check-", suffix=".rc", delete=False,
+            ) as stream:
+                stream.write("\n".join(commands) + "\n")
+                resource = Path(stream.name)
+            try:
+                report.stream_command(
+                    "Metasploit non-destructive vulnerability scanner checks",
+                    ["msfconsole", "-q", "-r", str(resource)], timeout=1200,
+                )
+            finally:
+                resource.unlink(missing_ok=True)
+        else:
+            report.write("Metasploit vulnerability checks declined.")
+
 
 
 def supplemental_services(report: Report, records: list[dict[str, Any]]) -> None:
@@ -2024,7 +2088,7 @@ def persist_scan_results(
                 f"[BASELINE/{finding['severity'].upper()}] {finding['title']}: "
                 f"{finding['evidence']} | {finding['recommendation']}"
             )
-        result = store.record_nmap_results(target, kind, normalized, exit_code, started)
+        result = store.record_nmap_results(target, kind, normalized, exit_code, started, run_tag=run_tag)
         nse_count = 0
         for host in records:
             evidence_items = [
@@ -2089,7 +2153,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         report.write("[DEBUG] sudo-ticket получен; фоновое обновление разрешений включено.")
     else:
         report.write("[WARNING] sudo недоступен; привилегированные операции могут завершаться ошибкой: " + sudo_message)
-    report.write("Output contract: report.txt + traffic_capture.pcapng; SQLite archive is stored outside the session folder.")
+    report.write("Output contract: concise report.txt + original traffic_capture.pcapng + verbose diagnostics.log; SQLite archive is outside the session folder.")
 
     try:
         store: Store | None = Store()
@@ -2174,6 +2238,12 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         capture_monitor(report, interface, seconds, pcap)
         if monitor else capture_network(report, interface, seconds, pcap)
     )
+    if monitor and not report.wifi_networks and pcap.exists():
+        print("[PROGRESS] Extracting Wi-Fi AP inventory from the saved 802.11 PCAPNG...", flush=True)
+        report.wifi_networks = discover_networks_from_pcap(pcap)
+        report.write(
+            f"Fallback AP inventory from PCAPNG: {len(report.wifi_networks)} access point(s)."
+        )
     if monitor:
         selected_wifi = select_captured_network(report.wifi_networks)
         if selected_wifi is not None:
@@ -2216,8 +2286,8 @@ def run_field_session(report: Report, output_dir: Path) -> int:
 
     report.write(f"Capture stopped; exit={capture_rc}; PCAPNG size={pcap.stat().st_size} bytes.")
     report.packet_detail = yes_no(
-        "Записать русское пояснение КАЖДОГО кадра в report.txt и выполнить TShark -V "
-        "для всего файла? Это может создать очень большой отчёт и занять много времени."
+        "Сохранить подробное русское пояснение КАЖДОГО кадра и полный TShark -V в diagnostics.log? "
+        "Это может создать большой диагностический файл."
     )
     analyze_capture(
         report, pcap, tls_keylog=tls_keylog,
@@ -2229,7 +2299,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
     try:
         index_rc, packet_summary = index_capture(
             pcap, store, report, tls_keylog=tls_keylog,
-            wifi_credentials=wifi_credentials, wifi_bssid=wifi_bssid,
+            wifi_credentials=wifi_credentials, wifi_bssid=wifi_bssid, run_tag=run_tag,
         )
         report.write(f"Полная индексация PCAPNG завершена, код TShark: {index_rc}.")
         if index_rc == 0:
@@ -2406,6 +2476,43 @@ def run_field_session(report: Report, output_dir: Path) -> int:
                 )
                 analysis_records = merge_service_records(analysis_records, extra_nse_records)
         records = analysis_records
+
+    # Vendor lookup and cross-source correlation are tied to this run_tag.
+    print("[PROGRESS] Correlating PCAPNG, Wi-Fi, OUI and active-scan evidence...", flush=True)
+    resolver = OUIResolver()
+    for network in report.wifi_networks:
+        network["vendor"] = resolver.lookup(str(network.get("bssid") or ""))
+    for host in records:
+        mac = str(host.get("mac") or "")
+        if mac and not (host.get("vendor") or host.get("mac_vendor")):
+            host["vendor"] = resolver.lookup(mac)
+    if store is not None:
+        try:
+            saved_networks = store.record_networks(report.wifi_networks, run_tag)
+            report.write(f"SQLite: Wi-Fi access-point observations linked to run: {saved_networks}.")
+            mac_observations = []
+            for item in packet_summary.get("mac_observations", []):
+                mac = str(item.get("mac") or "")
+                mac_observations.append({
+                    "mac": mac, "vendor": resolver.lookup(mac),
+                    "frames": item.get("frames", 0), "role": "observed",
+                })
+            saved_macs = store.record_mac_observations(run_tag, mac_observations)
+            report.write(f"SQLite: MAC observations linked to run: {saved_macs}.")
+        except Exception as exc:
+            report.write(f"SQLite Wi-Fi/MAC persistence error: {type(exc).__name__}: {exc}")
+    correlated = correlate_evidence(packet_summary, report.wifi_networks, records, resolver)
+    print(
+        f"[PROGRESS] Correlation complete: {correlated.get('device_count', 0)} device profiles, "
+        f"{len(correlated.get('access_points', []))} APs, "
+        f"{len(correlated.get('unattached_hardware', []))} unattached hardware observations.",
+        flush=True,
+    )
+    render_correlation_report(report, correlated)
+    report.section("OFFLINE EVIDENCE INTERPRETATION")
+    report.write("Анализ выполняется полностью локально детерминированными правилами, dissector-ами TShark и корреляцией SQLite.")
+    report.write("Внешние AI API, облачные сервисы и Ollama не используются; модель не подключается.")
+    report.write("Каждый вывод должен ссылаться на наблюдаемое поле, кадр, поток, OUI-запись или результат сканирования; неизвестное маркируется как неизвестное.")
 
     device_findings = persist_findings(report, store, run_tag, records)
     if device_findings:

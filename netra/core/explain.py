@@ -33,6 +33,12 @@ PROTOCOL_RU = {
     "icmpv6": "ICMPv6 — управляющие сообщения IPv6",
     "igmp": "IGMP — управление членством в multicast-группах",
     "eapol": "EAPOL — аутентификация доступа к сети Ethernet/Wi-Fi",
+    "lldp": "LLDP — объявление имени и возможностей соседнего сетевого устройства",
+    "cdp": "CDP — объявление соседнего устройства Cisco",
+    "snmp": "SNMP — управление и описание сетевого оборудования",
+    "mqtt": "MQTT — обмен сообщениями publish/subscribe для IoT",
+    "ntp": "NTP — синхронизация времени",
+    "stun": "STUN — определение сетевого адреса для NAT traversal",
     "wlan": "IEEE 802.11 — кадр беспроводной сети Wi-Fi",
     "radiotap": "Radiotap — радиометаданные Wi-Fi-кадра",
     "smb": "SMB — общий доступ к файлам и службам Windows",
@@ -110,6 +116,11 @@ FIELD_RU = {
 }
 
 CLASS_RU = {
+    "wifi_management": "управляющий кадр Wi-Fi",
+    "wifi_control": "служебный кадр управления доступом Wi-Fi",
+    "wifi_data": "кадр данных Wi-Fi без признака защиты",
+    "wifi_encrypted": "защищённый кадр данных Wi-Fi",
+    "wifi_authentication": "кадр аутентификации Wi-Fi/EAPOL",
     "critical": "критические признаки повреждения/ошибки; требуется проверка кадра",
     "warning": "транспортное предупреждение; само по себе не означает атаку",
     "plaintext": "протокол обычно передаёт данные без шифрования",
@@ -149,6 +160,35 @@ def summarize_packet_activity(row: dict) -> str | None:
     source = _safe_text(row.get("src") or row.get("wlan_sa") or row.get("src_mac"), 80)
     destination = _safe_text(row.get("dst") or row.get("wlan_da") or row.get("dst_mac"), 80)
     stack = str(row.get("protocol_stack") or "").lower().split(":")
+    if "wlan" in stack:
+        frame_type = str(row.get("wlan_fc_type") or "").strip()
+        raw_subtype = str(row.get("wlan_subtype") or "").strip()
+        subtype_names = {
+            0: "Association Request", 1: "Association Response",
+            2: "Reassociation Request", 3: "Reassociation Response",
+            4: "Probe Request", 5: "Probe Response", 8: "Beacon",
+            10: "Disassociation", 11: "Authentication", 12: "Deauthentication",
+            13: "Action",
+        }
+        try:
+            subtype_number = int(raw_subtype, 16) & 0x0f
+        except ValueError:
+            subtype_number = -1
+        action = subtype_names.get(subtype_number, f"subtype {raw_subtype or '?'}")
+        bssid = _safe_text(row.get("wlan_bssid") or "BSSID unknown", 40)
+        ssid = _safe_text(row.get("wlan_ssid") or "", 80)
+        if frame_type == "0":
+            suffix = f" SSID={ssid}" if ssid else ""
+            return f"Wi-Fi MANAGEMENT: {action}; transmitter={source}; BSSID={bssid}{suffix}"
+        if frame_type == "1":
+            return f"Wi-Fi CONTROL: {action}; transmitter/receiver={source}->{destination}; BSSID={bssid}"
+        if frame_type == "2":
+            if str(row.get("wlan_protected") or "") in {"1", "true", "True"}:
+                return f"Wi-Fi DATA: {source}->{destination}; BSSID={bssid}; payload защищён и без ключа не раскрывается"
+            return f"Wi-Fi DATA: {source}->{destination}; BSSID={bssid}; содержимое не интерпретировано dissector"
+        if "eapol" in stack:
+            return f"Wi-Fi EAPOL: кадр процедуры аутентификации между {source} и {destination}"
+        return f"Wi-Fi: тип кадра={frame_type or '?'}; {source}->{destination}; BSSID={bssid}"
     if row.get("protocol") == "ssdp" or "ssdp" in stack:
         method = _safe_text(", ".join(row.get("http_methods") or []), 60)
         target = _safe_text(", ".join(row.get("http_uris") or []), 100)
@@ -157,6 +197,46 @@ def summarize_packet_activity(row: dict) -> str | None:
         return f"UPnP/SSDP: {source} {observed} {target}".strip()
     if "llmnr" in stack and row.get("dns_names"):
         return f"LLMNR: {source} запросил локальное имя {_safe_text(', '.join(row['dns_names']), 180)}"
+    if row.get("lldp_system_names") or row.get("lldp_system_descriptions"):
+        return (
+            f"LLDP: соседнее устройство {source}; "
+            f"имя={_safe_text(', '.join(row.get('lldp_system_names') or []), 120)}; "
+            f"описание={_safe_text(', '.join(row.get('lldp_system_descriptions') or []), 160)}"
+        )
+    if row.get("cdp_device_ids") or row.get("cdp_platforms"):
+        return (
+            f"CDP: устройство {source}; ID={_safe_text(', '.join(row.get('cdp_device_ids') or []), 100)}; "
+            f"platform={_safe_text(', '.join(row.get('cdp_platforms') or []), 100)}"
+        )
+    if row.get("dhcp_hostnames") or row.get("dhcp_vendor_classes"):
+        return (
+            f"DHCP: {source}; hostname={_safe_text(', '.join(row.get('dhcp_hostnames') or []), 100)}; "
+            f"vendor-class={_safe_text(', '.join(row.get('dhcp_vendor_classes') or []), 120)}; "
+            f"type={_safe_text(', '.join(row.get('dhcp_message_types') or []), 40)}"
+        )
+    if row.get("mqtt_types") or row.get("mqtt_client_ids"):
+        return (
+            f"MQTT: {source}->{destination}; type={_safe_text(', '.join(row.get('mqtt_types') or []), 40)}; "
+            f"client-id={_safe_text(', '.join(row.get('mqtt_client_ids') or []), 100)}"
+        )
+    if row.get("snmp_names") or row.get("snmp_oids") or row.get("snmp_strings"):
+        return (
+            f"SNMP: {source}->{destination}; name={_safe_text(', '.join(row.get('snmp_names') or []), 100)}; "
+            f"OIDs={_safe_text(', '.join(row.get('snmp_oids') or []), 120)}; "
+            f"values={_safe_text(', '.join(row.get('snmp_strings') or []), 160)}"
+        )
+    if row.get("ftp_commands"):
+        return f"FTP: {source} выполнил команду { _safe_text(', '.join(row['ftp_commands']), 80) }"
+    if row.get("smb2_commands"):
+        return f"SMB2: {source}->{destination}; command-id={_safe_text(', '.join(row['smb2_commands']), 40)}"
+    if row.get("ssh_versions"):
+        return f"SSH: {source}->{destination}; объявлена версия { _safe_text(', '.join(row['ssh_versions']), 100) }"
+    if row.get("sip_methods"):
+        return f"SIP: {source}->{destination}; метод { _safe_text(', '.join(row['sip_methods']), 40) }"
+    if row.get("ntp_modes"):
+        return f"NTP: {source}->{destination}; mode={_safe_text(', '.join(row['ntp_modes']), 40)}"
+    if row.get("stun_types"):
+        return f"STUN: {source}->{destination}; type={_safe_text(', '.join(row['stun_types']), 80)}"
     if row.get("http_methods"):
         method = _safe_text(row["http_methods"][0], 20)
         host = _safe_text((row.get("http_hosts") or ["?"])[0], 120)
@@ -269,7 +349,7 @@ def explain_packet(row: dict) -> str:
     if activity:
         pieces.append("ДЕЙСТВИЕ: " + activity)
     if row.get("category") == "wifi_encrypted":
-        pieces.append("DATA: бит Protected установлен; без WPA/WEP-ключа приложение, URL и содержимое пакета не читаются.")
+        pieces.append("DATA: защищённый Wi-Fi-кадр (бит Protected установлен); без WPA/WEP-ключа и соответствующего контекста handshake содержимое приложения не читается.")
     elif row.get("protocol") == "data" and row.get("category") == "unclassified_payload":
         pieces.append("DATA: верхний протокол не распознан. Возможны нестандартный порт, неполный поток, шифрование или отсутствие dissector; это не означает атаку.")
     if row.get("dns_query_types"):
@@ -334,4 +414,21 @@ def explain_packet(row: dict) -> str:
             extra_lines.append(f"{label} [{field_name}] = {values[:500]}")
         if extra_lines:
             pieces.append("ПОЛЯ DISSECTOR: " + " ; ".join(extra_lines))
+    decoded_fields = row.get("decoded_fields") or {}
+    sensitive_markers = ("password", "passwd", "cookie", "authorization", "credential", "secret", "token")
+    for field, raw_value in decoded_fields.items():
+        if raw_value in (None, "") or any(marker in field.lower() for marker in sensitive_markers):
+            continue
+        value = str(raw_value)
+        if field == "http.request.uri":
+            value = value.split("?", 1)[0]
+        value = _safe_text(value, 180)
+        if value:
+            pieces.append(f"доп. поле {field}: {value}")
+    if row.get("wlan_ssid"):
+        pieces.append("Wi-Fi SSID: " + _safe_text(row.get("wlan_ssid"), 80))
+    if row.get("wlan_bssid"):
+        pieces.append("Wi-Fi BSSID: " + _safe_text(row.get("wlan_bssid"), 40))
+    if row.get("wlan_protected"):
+        pieces.append("Wi-Fi Protected: " + _safe_text(row.get("wlan_protected"), 12))
     return " | ".join(pieces)

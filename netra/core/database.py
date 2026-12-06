@@ -50,7 +50,15 @@ class Store:
                 src TEXT, dst TEXT, protocol TEXT, length INTEGER,
                 info TEXT, source_file TEXT, src_port INTEGER, dst_port INTEGER,
                 dns_names TEXT NOT NULL DEFAULT '[]', tls_names TEXT NOT NULL DEFAULT '[]',
-                category TEXT NOT NULL DEFAULT ''
+                category TEXT NOT NULL DEFAULT '',
+                run_tag TEXT NOT NULL DEFAULT '',
+                src_mac TEXT NOT NULL DEFAULT '',
+                dst_mac TEXT NOT NULL DEFAULT '',
+                wlan_bssid TEXT NOT NULL DEFAULT '',
+                protocol_stack TEXT NOT NULL DEFAULT '',
+                activity TEXT NOT NULL DEFAULT '',
+                decoded_fields TEXT NOT NULL DEFAULT '{}',
+                wlan_ssid TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY, src TEXT NOT NULL, dst TEXT NOT NULL,
@@ -70,14 +78,31 @@ class Store:
                 id INTEGER PRIMARY KEY, target TEXT NOT NULL, kind TEXT NOT NULL,
                 started_at TEXT NOT NULL, completed_at TEXT NOT NULL,
                 exit_code INTEGER NOT NULL, hosts_up INTEGER NOT NULL DEFAULT 0,
-                services_found INTEGER NOT NULL DEFAULT 0
+                services_found INTEGER NOT NULL DEFAULT 0,
+                run_tag TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS networks (
                 id INTEGER PRIMARY KEY, bssid TEXT NOT NULL UNIQUE, ssid TEXT,
                 channel INTEGER, frequency INTEGER, signal INTEGER, security TEXT,
                 in_use INTEGER NOT NULL DEFAULT 0,
                 first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'nmcli-cache'
+                source TEXT NOT NULL DEFAULT 'nmcli-cache',
+                vendor TEXT NOT NULL DEFAULT '',
+                run_tag TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS network_observations (
+                run_tag TEXT NOT NULL, bssid TEXT NOT NULL, ssid TEXT,
+                channel INTEGER, frequency INTEGER, signal INTEGER, security TEXT,
+                vendor TEXT NOT NULL DEFAULT '', clients TEXT NOT NULL DEFAULT '[]',
+                captured_frames INTEGER NOT NULL DEFAULT 0,
+                first_seen TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'pcapng',
+                PRIMARY KEY(run_tag,bssid)
+            );
+            CREATE TABLE IF NOT EXISTS mac_observations (
+                run_tag TEXT NOT NULL, mac TEXT NOT NULL, vendor TEXT NOT NULL DEFAULT '',
+                frames INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT 'observed',
+                source TEXT NOT NULL DEFAULT 'pcapng',
+                PRIMARY KEY(run_tag,mac,role)
             );
             CREATE INDEX IF NOT EXISTS idx_packets_ts ON packets(ts);
             CREATE INDEX IF NOT EXISTS idx_packets_src ON packets(src);
@@ -107,12 +132,38 @@ class Store:
             if "dst_port" not in packet_columns:
                 db.execute("ALTER TABLE packets ADD COLUMN dst_port INTEGER")
             for column, declaration in (
-                ("dns_names", "TEXT NOT NULL DEFAULT '[]'"),
-                ("tls_names", "TEXT NOT NULL DEFAULT '[]'"),
-                ("category", "TEXT NOT NULL DEFAULT ''"),
+                ("run_tag", "TEXT NOT NULL DEFAULT ''"),
+                ("src_mac", "TEXT NOT NULL DEFAULT ''"),
+                ("dst_mac", "TEXT NOT NULL DEFAULT ''"),
+                ("wlan_bssid", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column not in packet_columns:
                     db.execute(f"ALTER TABLE packets ADD COLUMN {column} {declaration}")
+            for column, declaration in (
+                ("dns_names", "TEXT NOT NULL DEFAULT '[]'"),
+                ("tls_names", "TEXT NOT NULL DEFAULT '[]'"),
+                ("category", "TEXT NOT NULL DEFAULT ''"),
+                ("protocol_stack", "TEXT NOT NULL DEFAULT ''"),
+                ("activity", "TEXT NOT NULL DEFAULT ''"),
+                ("decoded_fields", "TEXT NOT NULL DEFAULT '{}'"),
+                ("wlan_ssid", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in packet_columns:
+                    db.execute(f"ALTER TABLE packets ADD COLUMN {column} {declaration}")
+            scan_columns = {row["name"] for row in db.execute("PRAGMA table_info(scan_runs)")}
+            if "run_tag" not in scan_columns:
+                db.execute("ALTER TABLE scan_runs ADD COLUMN run_tag TEXT NOT NULL DEFAULT ''")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_scan_runs_run_tag ON scan_runs(run_tag)")
+            network_columns = {row["name"] for row in db.execute("PRAGMA table_info(networks)")}
+            for column, declaration in (
+                ("vendor", "TEXT NOT NULL DEFAULT ''"),
+                ("run_tag", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in network_columns:
+                    db.execute(f"ALTER TABLE networks ADD COLUMN {column} {declaration}")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_packets_run_tag ON packets(run_tag)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_network_observations_run ON network_observations(run_tag)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_mac_observations_run ON mac_observations(run_tag)")
             device_columns = {row["name"] for row in db.execute("PRAGMA table_info(devices)")}
             if "os_guess" not in device_columns:
                 db.execute("ALTER TABLE devices ADD COLUMN os_guess TEXT")
@@ -174,7 +225,7 @@ class Store:
     def packet(self, row: dict):
         self.packet_many([row])
 
-    def packet_many(self, rows: list[dict]):
+    def packet_many(self, rows: list[dict], run_tag: str = ""):
         if not rows:
             return
         now = datetime.now(timezone.utc).isoformat()
@@ -189,11 +240,28 @@ class Store:
             sp = row.get("src_port") if row.get("src_port") is not None else -1
             dp = row.get("dst_port") if row.get("dst_port") is not None else -1
             import json
-            packets.append((stamp, row.get("number"), src, dst, protocol, length,
-                            row.get("info", ""), row.get("source_file", ""), sp, dp,
-                            json.dumps(row.get("dns_names", []), ensure_ascii=False),
-                            json.dumps(row.get("tls_names", []), ensure_ascii=False),
-                            row.get("category", "")))
+            decoded = {}
+            sensitive_markers = ("password", "passwd", "cookie", "authorization", "credential", "secret", "token")
+            for field_name, field_value in (row.get("decoded_fields") or {}).items():
+                if field_value in (None, "") or any(marker in str(field_name).lower() for marker in sensitive_markers):
+                    continue
+                safe_value = str(field_value)
+                if field_name == "http.request.uri":
+                    safe_value = safe_value.split("?", 1)[0]
+                decoded[str(field_name)] = safe_value[:1000]
+            import re
+            safe_info = re.sub(r"([?&][^=\s&]+)=([^&\s]+)", r"\1=[REDACTED]", str(row.get("info") or ""))
+            packets.append((
+                stamp, row.get("number"), src, dst, protocol, length,
+                safe_info[:1000], row.get("source_file", ""), sp, dp,
+                json.dumps(row.get("dns_names", []), ensure_ascii=False),
+                json.dumps(row.get("tls_names", []), ensure_ascii=False),
+                row.get("category", ""), run_tag,
+                row.get("src_mac", ""), row.get("dst_mac", ""),
+                row.get("wlan_bssid", ""), row.get("protocol_stack", ""),
+                row.get("activity", ""), json.dumps(decoded, ensure_ascii=False),
+                row.get("wlan_ssid", ""),
+            ))
             for address in (src, dst):
                 if not address:
                     continue
@@ -215,8 +283,9 @@ class Store:
         with self.connect() as db:
             db.executemany("""INSERT INTO packets
                 (ts,number,src,dst,protocol,length,info,source_file,src_port,dst_port,
-                 dns_names,tls_names,category)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", packets)
+                 dns_names,tls_names,category,run_tag,src_mac,dst_mac,wlan_bssid,
+                 protocol_stack,activity,decoded_fields,wlan_ssid)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", packets)
             db.executemany("""INSERT INTO devices(address,mac,first_seen,last_seen,source)
                 VALUES(?,?,?,?, 'passive') ON CONFLICT(address) DO UPDATE SET
                 mac=CASE WHEN excluded.mac='' THEN devices.mac ELSE excluded.mac END,
@@ -416,14 +485,14 @@ class Store:
         return findings
 
     def record_nmap_results(self, target: str, kind: str, hosts: list[dict],
-                            exit_code: int, started_at: str):
+                            exit_code: int, started_at: str, run_tag: str = ""):
         completed = datetime.now(timezone.utc).isoformat()
         service_count = sum(len(host.get("services", [])) for host in hosts)
         with self.connect() as db:
             db.execute("""INSERT INTO scan_runs
-                (target,kind,started_at,completed_at,exit_code,hosts_up,services_found)
-                VALUES(?,?,?,?,?,?,?)""",
-                (target, kind, started_at, completed, exit_code, len(hosts), service_count))
+                (target,kind,started_at,completed_at,exit_code,hosts_up,services_found,run_tag)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (target, kind, started_at, completed, exit_code, len(hosts), service_count, run_tag))
             for host in hosts:
                 address = host["address"]
                 db.execute("""INSERT INTO devices
@@ -466,6 +535,17 @@ class Store:
         with self.connect() as db:
             return db.execute("SELECT * FROM scan_runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
 
+    def scan_runs_for_run(self, run_tag: str):
+        with self.connect() as db:
+            return db.execute("SELECT * FROM scan_runs WHERE run_tag=? ORDER BY id", (run_tag,)).fetchall()
+
+    def packets_for_run(self, run_tag: str, limit: int = 100000):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT * FROM packets WHERE run_tag=? ORDER BY id LIMIT ?",
+                (run_tag, limit),
+            ).fetchall()
+
     def observe_networks(self, rows: list[dict]):
         if not rows:
             return
@@ -481,6 +561,88 @@ class Store:
                 [(row["bssid"],row.get("ssid",""),row.get("channel"),row.get("frequency"),
                   row.get("signal"),row.get("security",""),int(bool(row.get("in_use"))),now,now)
                  for row in rows])
+
+    def record_networks(self, networks: list[dict], run_tag: str) -> int:
+        """Persist both the latest AP inventory and immutable per-run observations."""
+        import json
+        now = datetime.now(timezone.utc).isoformat()
+        saved = 0
+        with self.connect() as db:
+            for item in networks:
+                bssid = str(item.get("bssid") or "").lower()
+                if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", bssid):
+                    continue
+                ssid = str(item.get("ssid") or "")
+                channel = item.get("channel")
+                frequency = item.get("frequency")
+                signal = item.get("signal_dbm", item.get("signal"))
+                security = str(item.get("security") or "UNKNOWN")
+                vendor = str(item.get("vendor") or "")
+                clients = item.get("clients") or []
+                clients_json = json.dumps(clients, ensure_ascii=False, default=str)
+                captured_frames = int(item.get("captured_frames") or item.get("data_count") or 0)
+                db.execute(
+                    """INSERT INTO networks
+                       (bssid,ssid,channel,frequency,signal,security,in_use,first_seen,last_seen,source,vendor,run_tag)
+                       VALUES(?,?,?,?,?,?,0,?,?,?, ?,?)
+                       ON CONFLICT(bssid) DO UPDATE SET
+                       ssid=CASE WHEN excluded.ssid='' THEN networks.ssid ELSE excluded.ssid END,
+                       channel=COALESCE(excluded.channel,networks.channel),
+                       frequency=COALESCE(excluded.frequency,networks.frequency),
+                       signal=COALESCE(excluded.signal,networks.signal),
+                       security=CASE WHEN excluded.security='UNKNOWN' THEN networks.security ELSE excluded.security END,
+                       last_seen=excluded.last_seen,
+                       source='pcapng',
+                       vendor=CASE WHEN excluded.vendor='' THEN networks.vendor ELSE excluded.vendor END,
+                       run_tag=excluded.run_tag""",
+                    (bssid, ssid, channel, frequency, signal, security, now, now, "pcapng", vendor, run_tag),
+                )
+                db.execute(
+                    """INSERT OR REPLACE INTO network_observations
+                       (run_tag,bssid,ssid,channel,frequency,signal,security,vendor,clients,
+                        captured_frames,first_seen,source)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,'pcapng')""",
+                    (run_tag, bssid, ssid, channel, frequency, signal, security, vendor,
+                     clients_json, captured_frames, now),
+                )
+                saved += 1
+        return saved
+
+    def record_mac_observations(self, run_tag: str, observations: list[dict]) -> int:
+        """Store per-run MAC observations, including clients that never obtained an IP."""
+        now = datetime.now(timezone.utc).isoformat()
+        saved = 0
+        with self.connect() as db:
+            for item in observations:
+                mac = str(item.get("mac") or "").lower()
+                if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+                    continue
+                vendor = str(item.get("vendor") or "")
+                frames = max(0, int(item.get("frames") or 0))
+                role = str(item.get("role") or "observed")
+                db.execute(
+                    """INSERT INTO mac_observations(run_tag,mac,vendor,frames,role,source)
+                       VALUES(?,?,?,?,?,'pcapng')
+                       ON CONFLICT(run_tag,mac,role) DO UPDATE SET
+                       vendor=excluded.vendor,frames=excluded.frames,source='pcapng'""",
+                    (run_tag, mac, vendor, frames, role),
+                )
+                saved += 1
+        return saved
+
+    def network_observations_for_run(self, run_tag: str):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT * FROM network_observations WHERE run_tag=? ORDER BY signal DESC,bssid",
+                (run_tag,),
+            ).fetchall()
+
+    def mac_observations_for_run(self, run_tag: str):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT * FROM mac_observations WHERE run_tag=? ORDER BY frames DESC,mac",
+                (run_tag,),
+            ).fetchall()
 
     def networks(self, limit: int = 1000):
         with self.connect() as db:

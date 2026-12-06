@@ -3,9 +3,12 @@ import io
 from netra.core.capture_index import index_capture
 from netra.core.database import Store
 from netra.core.fieldrun import Report
+from netra.core.packet import FIELDS
 
 
 def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypatch):
+    monkeypatch.setattr("netra.core.capture_index.get_supported_tshark_fields", lambda: FIELDS)
+    monkeypatch.setattr("netra.core.capture_index._capture_frame_count", lambda _pcap: None)
     values = [
         "1", "1767225600.0", "", "", "192.0.2.1", "198.51.100.2",
         "", "", "eth:ip:udp:dns", "96", "Standard query", "", "", "53000", "53",
@@ -29,7 +32,7 @@ def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypat
     store = Store(str(tmp_path / "netra.sqlite3"))
     report = Report(tmp_path / "report.txt")
     report.packet_detail = True
-    rc, summary = index_capture(pcap, store, report, batch_size=1)
+    rc, summary = index_capture(pcap, store, report, batch_size=1, run_tag="test-run")
     report.close()
 
     assert rc == 0
@@ -40,14 +43,17 @@ def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypat
     assert packet["category"] == "dns"
     assert packet["dns_names"] == '["example.org"]'
     assert packet["tls_names"] == '["www.example.org"]'
-    assert "КАДР 1" in (tmp_path / "report.txt").read_text(encoding="utf-8")
     saved_report = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    diagnostics = (tmp_path / "diagnostics.log").read_text(encoding="utf-8")
+    assert "КАДР 1" in diagnostics
     assert "example.org" in saved_report
     assert "APPLICATION ACTIVITY" in saved_report
     assert "DNS:" in saved_report
 
 
 def test_russian_packet_explanations_continue_without_sqlite(tmp_path, monkeypatch):
+    monkeypatch.setattr("netra.core.capture_index.get_supported_tshark_fields", lambda: FIELDS)
+    monkeypatch.setattr("netra.core.capture_index._capture_frame_count", lambda _pcap: None)
     values = [
         "2", "1767225600.0", "", "", "192.0.2.1", "198.51.100.2",
         "", "", "eth:ip:udp:dns", "96", "Standard query", "", "", "53000", "53",
@@ -77,11 +83,14 @@ def test_russian_packet_explanations_continue_without_sqlite(tmp_path, monkeypat
     assert rc == 0
     assert summary["packets"] == 1
     saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
-    assert "КАДР 2" in saved
-    assert "192.0.2.1" in saved
+    details = (tmp_path / "diagnostics.log").read_text(encoding="utf-8")
+    assert "КАДР 2" in details
+    assert "192.0.2.1" in details
 
 
 def test_index_capture_filters_selected_wifi_bssid(tmp_path, monkeypatch):
+    monkeypatch.setattr("netra.core.capture_index.get_supported_tshark_fields", lambda: FIELDS)
+    monkeypatch.setattr("netra.core.capture_index._capture_frame_count", lambda _pcap: None)
     captured = {}
     class FakeProcess:
         def __init__(self):

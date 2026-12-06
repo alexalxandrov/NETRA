@@ -9,12 +9,31 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+import sys
 
 from .database import Store
 from .decryption import redact_tshark_command, tshark_decryption_options
 from .intelligence import PacketAccumulator
-from .packet import FIELDS, classify_packet, parse_tshark_line
+from .packet import FIELDS, get_supported_tshark_fields, classify_packet, parse_tshark_line
 from .explain import explain_packet, summarize_packet_activity
+
+
+def _capture_frame_count(pcap: Path) -> int | None:
+    """Ask capinfos for the expected frame count so the index stage can show percent."""
+    try:
+        result = subprocess.run(
+            ["capinfos", "-c", str(pcap)], capture_output=True,
+            text=True, errors="replace", timeout=20, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"Number of packets:\s*([0-9,]+)", result.stdout)
+    if not match:
+        match = re.search(r"([0-9,]+)\s+packets", result.stdout, re.IGNORECASE)
+    try:
+        return int(match.group(1).replace(",", "")) if match else None
+    except ValueError:
+        return None
 
 
 def index_capture(
@@ -26,6 +45,7 @@ def index_capture(
     wifi_credentials: tuple[str, str] | None = None,
     batch_size: int = 1000,
     wifi_bssid: str | None = None,
+    run_tag: str | None = None,
 ) -> tuple[int, dict]:
     """Read every frame once, persist packet metadata in bounded batches.
 
@@ -34,6 +54,7 @@ def index_capture(
     """
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
+    field_order = get_supported_tshark_fields()
     command = [
         "tshark", "-n", *tshark_decryption_options(tls_keylog, wifi_credentials),
         "-r", str(pcap),
@@ -46,7 +67,7 @@ def index_capture(
         if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", wifi_bssid):
             raise ValueError("Invalid Wi-Fi BSSID filter")
         command.extend(["-Y", f"wlan.bssid == {wifi_bssid.lower()}"])
-    for field in FIELDS:
+    for field in field_order:
         command.extend(["-e", field])
 
     report.section("STREAMING PCAPNG INDEX — SQLITE")
@@ -65,6 +86,10 @@ def index_capture(
     batch: list[dict] = []
     detail_batch: list[str] = []
     activity_counts: Counter[str] = Counter()
+    activity_samples: list[dict] = []
+    mac_counts: Counter[str] = Counter()
+    wifi_observations: dict[str, dict] = {}
+    hardware_facts: dict[str, set[str]] = {}
 
     with tempfile.TemporaryFile(mode="w+b") as stderr_file:
         try:
@@ -83,19 +108,59 @@ def index_capture(
 
         interrupted = False
         started = time.monotonic()
+        last_progress = started
+        total_frames = _capture_frame_count(pcap)
         try:
             assert process.stdout is not None
             for raw_line in iter(process.stdout.readline, b""):
                 row = parse_tshark_line(
                     raw_line.decode("utf-8", "replace").rstrip("\r\n"),
                     source_file=pcap.name,
+                    fields=field_order,
                 )
                 if row is None:
                     continue
                 row["category"] = classify_packet(row)
                 activity = summarize_packet_activity(row)
+                row["activity"] = activity or ""
                 if activity:
                     activity_counts[activity] += 1
+                    if len(activity_samples) < 300:
+                        activity_samples.append({
+                            "frame": row.get("number"), "time": row.get("time"),
+                            "source": row.get("src") or row.get("src_mac") or "",
+                            "destination": row.get("dst") or row.get("dst_mac") or "",
+                            "protocol": row.get("protocol") or "UNKNOWN",
+                            "activity": activity,
+                        })
+                for mac in (row.get("src_mac"), row.get("dst_mac"), row.get("wlan_bssid")):
+                    if mac and re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", str(mac)):
+                        mac_counts[str(mac).lower()] += 1
+                bssid = str(row.get("wlan_bssid") or "").lower()
+                if bssid and re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", bssid):
+                    ap = wifi_observations.setdefault(bssid, {
+                        "bssid": bssid, "ssid": row.get("wlan_ssid") or "",
+                        "channel": int(row["wlan_channel"]) if str(row.get("wlan_channel") or "").isdigit() else None,
+                        "frequency": int(row["wifi_frequency"]) if str(row.get("wifi_frequency") or "").isdigit() else None,
+                        "signal_dbm": int(row["wifi_signal"]) if str(row.get("wifi_signal") or "").lstrip("-").isdigit() else None,
+                        "security": "UNKNOWN", "clients": [], "captured_frames": 0,
+                    })
+                    ap["captured_frames"] += 1
+                    if not ap.get("ssid") and row.get("wlan_ssid"):
+                        ap["ssid"] = row["wlan_ssid"]
+                actor = str(row.get("src_mac") or row.get("src") or "")
+                fact_fields = (
+                    "dhcp_hostnames", "dhcp_vendor_classes", "dhcp_domains",
+                    "lldp_system_names", "lldp_system_descriptions",
+                    "cdp_device_ids", "cdp_platforms", "cdp_software_versions",
+                    "ssdp_servers", "http_servers", "snmp_names", "snmp_oids",
+                    "snmp_strings", "mqtt_client_ids", "ssh_versions", "tls_names",
+                )
+                facts = hardware_facts.setdefault(actor, set()) if actor else set()
+                for fact_name in fact_fields:
+                    for fact_value in row.get(fact_name, []) or []:
+                        if fact_value:
+                            facts.add(f"{fact_name}={str(fact_value)[:160]}")
                 accumulator.add(row)
                 batch.append(row)
                 if getattr(report, "packet_detail", False):
@@ -103,9 +168,22 @@ def index_capture(
                 if len(detail_batch) >= 250:
                     report.write_raw("\n".join(detail_batch) + "\n")
                     detail_batch.clear()
+                if time.monotonic() - last_progress >= 1.0:
+                    elapsed = max(time.monotonic() - started, 0.001)
+                    if total_frames:
+                        progress = min(100.0, accumulator.packet_count * 100.0 / total_frames)
+                        label = f"{accumulator.packet_count:,}/{total_frames:,} frames ({progress:.1f}%)"
+                    else:
+                        label = f"{accumulator.packet_count:,} frames"
+                    line = f"[DPI INDEX] {label} | {elapsed:.1f}s | {accumulator.byte_count:,} bytes"
+                    if sys.stdout.isatty():
+                        print("\r" + line, end="", flush=True)
+                    else:
+                        print(line, flush=True)
+                    last_progress = time.monotonic()
                 if len(batch) >= batch_size:
                     if store is not None:
-                        store.packet_many(batch)
+                        store.packet_many(batch, run_tag=run_tag)
                         store.observe_arp_devices(batch)
                     stored += len(batch)
                     batch.clear()
@@ -155,19 +233,31 @@ def index_capture(
                     pass
                 process.wait()
 
+        if sys.stdout.isatty():
+            print("\r[DPI INDEX] Завершено" + " " * 32, flush=True)
         stderr_file.seek(0)
         stderr = stderr_file.read().decode("utf-8", "replace")
 
     if batch:
         if store is not None:
-            store.packet_many(batch)
+            store.packet_many(batch, run_tag=run_tag)
             store.observe_arp_devices(batch)
         stored += len(batch)
     if detail_batch:
         report.write_raw("\n".join(detail_batch) + "\n")
         detail_batch.clear()
     summary = accumulator.summary()
-    summary["application_activities"] = activity_counts.most_common(12)
+    summary["application_activities"] = activity_counts.most_common(20)
+    summary["activity_samples"] = activity_samples
+    summary["hardware_observations"] = [
+        {"entity": entity, "facts": sorted(facts)[:40]}
+        for entity, facts in hardware_facts.items() if facts
+    ][:2000]
+    summary["mac_observations"] = [
+        {"mac": mac, "frames": count} for mac, count in mac_counts.most_common(2000)
+    ]
+    summary["wifi_networks_from_capture"] = list(wifi_observations.values())
+    summary["run_tag"] = run_tag or ""
     report.section("APPLICATION ACTIVITY / ЧТО ДЕЛАЛИ УСТРОЙСТВА")
     if wifi_bssid:
         report.write(f"Фильтр Wi-Fi BSSID: {wifi_bssid.lower()}")
@@ -176,13 +266,10 @@ def index_capture(
             f"Извлечено описаний действий: {sum(activity_counts.values()):,}; "
             f"уникальных типов/событий: {len(activity_counts):,}."
         )
-        for activity, count in activity_counts.most_common(300):
+        for activity, count in activity_counts.most_common(20):
             report.write(f"[{count:,} раз] {activity}")
-        if len(activity_counts) > 300:
-            report.write(
-                f"Ограничение отчёта: показаны первые 300 из {len(activity_counts)} "
-                "уникальных описаний; остальная статистика осталась в сводке."
-            )
+        if len(activity_counts) > 20:
+            report.write(f"В report.txt показаны 20 наиболее частых действий из {len(activity_counts)} типов; полный перечень доступен в локальном архиве и diagnostics.log.")
     else:
         report.write(
             "В захвате нет распознанных прикладных действий (например HTTP/DNS/SSDP/SMB). "

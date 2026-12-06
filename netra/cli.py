@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         if report is not None:
             report.close()
         if run_dir is not None:
-            allowed = {"report.txt", "traffic_capture.pcapng"}
+            allowed = {"report.txt", "traffic_capture.pcapng", "diagnostics.log"}
             for item in run_dir.iterdir():
                 if item.name in allowed:
                     continue
@@ -123,11 +123,12 @@ def main(argv: list[str] | None = None) -> int:
     capture_path = run_dir / "traffic_capture.pcapng"
     print("\n\033[92mNETRA session completed.\033[0m")
     print(f"Report: {run_dir / 'report.txt'}")
+    print(f"Diagnostics: {run_dir / 'diagnostics.log'}")
     if capture_path.exists():
         print(f"PCAPNG: {capture_path} ({capture_path.stat().st_size:,} bytes)")
     else:
         print("PCAPNG: not created (capture was skipped or failed).")
-    print("Session directory contains no tool-debug sidecar files.")
+    print("Raw tool transcripts and detailed packet explanations are kept in diagnostics.log.")
     return result
 
 

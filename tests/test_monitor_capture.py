@@ -21,6 +21,9 @@ class FakeReport:
     def write(self, value=""):
         self.messages.append(value)
 
+    def write_raw(self, value):
+        self.messages.append(value)
+
     def stream_command(self, label, command, timeout=300, **kwargs):
         self.calls.append((label, command, timeout, kwargs))
         if label == "Passive Wi-Fi channel survey":
