@@ -12,22 +12,6 @@ def _safe(value, limit=180):
     return "".join(char if char.isprintable() else " " for char in text)[:limit]
 
 
-def _device_kind(services: list[dict], names: list[str]) -> tuple[str, str]:
-    ports = {int(item.get("port") or 0) for item in services}
-    names_text = " ".join(str(item).lower() for item in names)
-    if ports & {9100, 515, 631}:
-        return "вероятно принтер", "средняя: обнаружены службы печати"
-    if ports & {554, 8554, 37777, 8000} and any(x in names_text for x in ("rtsp", "camera", "hikvision", "dahua")):
-        return "вероятно камера / видеорегистратор", "средняя: службы потокового видео или видеовендор"
-    if ports & {445, 139}:
-        return "файловая служба / Windows-совместимое устройство", "средняя: SMB-порты открыты"
-    if ports & {22}:
-        return "узел с SSH-службой", "низкая: по одной службе нельзя подтвердить ОС или роль"
-    if ports & {53, 67, 68, 80, 443, 1900}:
-        return "сетевое или встроенное устройство — кандидат", "низкая: набор служб типичен, но не уникален"
-    return "тип не установлен", "недостаточно независимых признаков"
-
-
 def correlate_evidence(
     packet_summary: dict,
     wifi_networks: list[dict] | None,
@@ -195,7 +179,7 @@ def render_correlation_report(report, result: dict, *, terminal: bool = True) ->
                 f"sources={','.join(classification['evidence_sources'])}"
             )
             lines.extend("    WHY | " + reason for reason in classification["evidence"])
-        for service in item.get("services", []):
+        for service in item.get("service_interpretations") or item.get("services", []):
             lines.append(
                 f"  SERVICE | {service.get('protocol')}/{service.get('port')} "
                 f"{service.get('name') or ''} {service.get('product') or ''} "
