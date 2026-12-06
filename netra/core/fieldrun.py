@@ -58,8 +58,24 @@ class Report:
         self.stream: TextIO = path.open("w", encoding="utf-8", errors="replace", buffering=1)
         self.child_env: dict[str, str] | None = None
         self.decryption_profile: TsharkDecryptionProfile | None = None
+        self.assessment_store: Store | None = None
+        self.assessment_tag: str | None = None
 
     def close(self) -> None:
+        if self.assessment_store is not None and self.assessment_tag:
+            try:
+                current = next(
+                    (row for row in self.assessment_store.assessments(100)
+                     if row["run_tag"] == self.assessment_tag),
+                    None,
+                )
+                if current is not None and current["status"] == "running":
+                    self.assessment_store.finish_assessment(
+                        self.assessment_tag, "interrupted_or_aborted"
+                    )
+                    self.write("SQLite: assessment closed as interrupted_or_aborted.")
+            except Exception as exc:
+                self.write(f"SQLite assessment shutdown error: {type(exc).__name__}: {exc}")
         self.stream.flush()
         self.stream.close()
         if self.decryption_profile is not None:
@@ -1542,11 +1558,15 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         + (f" на {duration_minutes} минут?" if duration_minutes is not None else " без ограничения времени?")
     ):
         report.write("Capture declined; no PCAPNG was produced.")
+        if store is not None:
+            store.finish_assessment(run_tag, "capture_declined")
         return 0
 
     if store is not None:
         try:
             store.start_assessment(run_tag, interface, scopes, str(pcap))
+            report.assessment_store = store
+            report.assessment_tag = run_tag
             store.event("capture", f"started on {interface}", details=run_tag)
         except Exception as exc:
             report.write(f"SQLite assessment start error: {type(exc).__name__}: {exc}")
