@@ -103,3 +103,36 @@ def test_merge_service_records_preserves_nse_script_evidence():
     )
     assert merged[0]["services"][0]["scripts"][0]["id"] == "ssl-cert"
     assert merged[0]["host_scripts"][0]["id"] == "smb-os-discovery"
+
+
+def test_nse_target_expansion_uses_newtargets_and_rechecks_scope(monkeypatch):
+    from netra.core import fieldrun
+
+    class FakeReport:
+        def __init__(self):
+            self.command = None
+            self.messages = []
+
+        def section(self, title):
+            self.messages.append(title)
+
+        def write(self, value=""):
+            self.messages.append(value)
+
+        def capture_command(self, label, command, timeout=300):
+            self.command = command
+            xml = """<nmaprun><prescript><script id="targets-sniffer"
+              output="192.168.0.9&#10;172.16.10.5"/></prescript></nmaprun>"""
+            return 0, xml, ""
+
+    monkeypatch.setattr(fieldrun.shutil, "which", lambda name: "/usr/bin/nmap" if name == "nmap" else None)
+    monkeypatch.setattr(fieldrun, "_privileged", lambda command: command)
+    report = FakeReport()
+    hosts = fieldrun.expand_targets_with_nse(
+        report, ["192.168.0.0/24"], "wlan0", ["192.168.0.1"]
+    )
+    assert hosts == ["192.168.0.1", "192.168.0.9"]
+    assert any(arg.startswith("--script-args=newtargets,") for arg in report.command)
+    assert "-sL" in report.command
+    assert "172.16.10.5" not in hosts
+    assert any("отклонено: 1" in item for item in report.messages)
