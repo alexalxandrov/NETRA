@@ -349,7 +349,7 @@ def explain_packet(row: dict) -> str:
     if activity:
         pieces.append("ДЕЙСТВИЕ: " + activity)
     if row.get("category") == "wifi_encrypted":
-        pieces.append("DATA: защищённый Wi-Fi-кадр (бит Protected установлен); без соответствующего WPA/WEP-ключа и контекста handshake содержимое приложения не читается.")
+        pieces.append("DATA: защищённый Wi-Fi-кадр (бит Protected установлен); без WPA/WEP-ключа и соответствующего контекста handshake содержимое приложения не читается.")
     elif row.get("protocol") == "data" and row.get("category") == "unclassified_payload":
         pieces.append("DATA: верхний протокол не распознан. Возможны нестандартный порт, неполный поток, шифрование или отсутствие dissector; это не означает атаку.")
     if row.get("dns_query_types"):
