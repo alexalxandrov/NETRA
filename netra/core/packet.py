@@ -20,7 +20,7 @@ FIELDS = [
     "http.user_agent", "http.request.version", "http.server", "http.content_type",
     "tls.handshake.extensions_alpn_str", "tls.handshake.extensions.supported_version",
     "dhcp.option.hostname", "dhcp.option.vendor_class_id", "dhcp.type",
-    "dns.a", "dns.aaaa", "nbns.name",
+    "dns.a", "dns.aaaa", "dns.flags.response", "nbns.name",
     "ftp.request.command", "ssh.protocol", "smb2.cmd", "sip.Method",
 ]
 BASE_FIELD_COUNT = 15
@@ -159,6 +159,7 @@ def parse_tshark_line(line: str, source_file: str = "") -> dict | None:
             "dhcp_vendor_classes": [x for x in extra.get("dhcp.option.vendor_class_id", "").split(",") if x],
             "dhcp_message_types": [x for x in extra.get("dhcp.type", "").split(",") if x],
             "dns_answers": [x for x in (extra.get("dns.a", "") + "," + extra.get("dns.aaaa", "")).split(",") if x],
+            "dns_response": extra.get("dns.flags.response", "") in {"1", "true", "True"},
             "nbns_names": [x for x in extra.get("nbns.name", "").split(",") if x],
             "ftp_commands": [x for x in extra.get("ftp.request.command", "").split(",") if x],
             "ssh_versions": [x for x in extra.get("ssh.protocol", "").split(",") if x],
