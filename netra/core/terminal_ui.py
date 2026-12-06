@@ -202,7 +202,8 @@ def render_terminal_overview(
     if selected_wifi is not None:
         print(
             f"  FOCUSED AP: {_clip(selected_wifi.get('ssid') or '<hidden>', 30)} "
-            f"({selected_wifi.get('bssid')}); security={selected_wifi.get('security')}",
+            f"({_clip(selected_wifi.get('bssid'), 17)}); "
+            f"security={_clip(selected_wifi.get('security') or 'UNKNOWN', 40)}",
             file=out,
         )
 
