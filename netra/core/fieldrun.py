@@ -37,7 +37,6 @@ from .terminal_ui import render_terminal_overview
 from .wifi import parse_airodump_csv, select_captured_network, discover_networks_from_pcap
 from .vendor import OUIResolver
 from .correlation import correlate_evidence, render_correlation_report
-from .local_ai import run_local_ai_analysis
 from .metasploit import plan_safe_auxiliaries, plan_safe_vulnerability_checks, build_resource_script
 
 VERSION = "0.9.3"
@@ -2503,24 +2502,10 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             report.write(f"SQLite Wi-Fi/MAC persistence error: {type(exc).__name__}: {exc}")
     correlated = correlate_evidence(packet_summary, report.wifi_networks, records, resolver)
     render_correlation_report(report, correlated)
-    ai_endpoint = os.environ.get("NETRA_OLLAMA_URL", "").strip()
-    ai_model = os.environ.get("NETRA_OLLAMA_MODEL", "").strip()
-    if ai_endpoint and ai_model:
-        if yes_no(
-            f"Запустить локальный Ollama-анализ ({ai_model})? В модель уйдут только метаданные "
-            "и классифицированные события, не исходные payload/пароли."
-        ):
-            run_local_ai_analysis(
-                report, run_tag, packet_summary, correlated,
-                endpoint=ai_endpoint, model=ai_model,
-            )
-        else:
-            report.write("Local AI analysis declined by operator.")
-    else:
-        report.write(
-            "Локальный нейросетевой анализ не настроен. Для включения задайте "
-            "NETRA_OLLAMA_URL и NETRA_OLLAMA_MODEL; облачные AI API не используются."
-        )
+    report.section("OFFLINE EVIDENCE INTERPRETATION")
+    report.write("Анализ выполняется полностью локально детерминированными правилами, dissector-ами TShark и корреляцией SQLite.")
+    report.write("Внешние AI API, облачные сервисы и Ollama не используются; модель не подключается.")
+    report.write("Каждый вывод должен ссылаться на наблюдаемое поле, кадр, поток, OUI-запись или результат сканирования; неизвестное маркируется как неизвестное.")
 
     device_findings = persist_findings(report, store, run_tag, records)
     if device_findings:
