@@ -157,5 +157,23 @@ def select_captured_network(
             if index == 0:
                 return None
             if 1 <= index <= len(networks):
-                return networks[index - 1]
+                selected = networks[index - 1]
+                print(
+                    f"\nSELECTED AP: {selected['ssid'] or '<hidden>'} "
+                    f"| {selected['bssid']} | {selected['security']}"
+                )
+                clients = selected.get("clients", [])
+                if clients:
+                    print("  OBSERVED CLIENTS:")
+                    for client in clients[:40]:
+                        probed = ", ".join(client.get("probed_ssids", [])) or "—"
+                        signal = client.get("signal_dbm")
+                        print(
+                            f"    {client['mac']} | "
+                            f"{signal if signal is not None else '?'} dBm | "
+                            f"{client.get('packets', 0)} frames | probed: {probed}"
+                        )
+                    if len(clients) > 40:
+                        print(f"    … ещё {len(clients) - 40} клиентов в отчёте")
+                return selected
         print(f"Введите 0 или номер от 1 до {len(networks)}.")
