@@ -289,6 +289,7 @@ def test_capture_command_keeps_machine_xml_off_terminal_but_in_report(tmp_path, 
 def test_nmap_parser_and_russian_summary_include_compressed_port_states(tmp_path):
     xml = """<?xml version="1.0"?>
 <nmaprun>
+  <scaninfo type="syn" protocol="tcp" numservices="100"/>
   <host>
     <status state="up"/>
     <address addr="192.168.1.21" addrtype="ipv4"/>
@@ -314,8 +315,8 @@ def test_nmap_parser_and_russian_summary_include_compressed_port_states(tmp_path
     render_nmap_scan_summary(report, "Полный TCP sweep 1–65535", records)
     report.close()
     saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
-    assert "закрыто: 97" in saved
-    assert "фильтруется: 2" in saved
+    assert "TCP — закрыто: 97" in saved
+    assert "TCP — фильтруется: 2" in saved
     assert "tcp/22 [открыто" in saved
     assert "OpenSSH 10.0" in saved
 
