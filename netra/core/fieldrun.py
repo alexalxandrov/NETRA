@@ -33,9 +33,9 @@ from .device_analysis import (
     choose_analysis_targets, traffic_analysis_commands,
     summarize_device_findings,
 )
-from .dashboard import write_dashboard
+from .terminal_ui import render_terminal_overview
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -1765,7 +1765,7 @@ def write_summary(
         for script in host.get("host_scripts", []):
             report.write(f"  NSE {script.get('id', '')}: {script.get('output', '')}")
     report.write(f"Размер исходного PCAPNG: {pcap.stat().st_size if pcap.exists() else 0} байт")
-    report.write("Файлы сессии: report.txt, traffic_capture.pcapng и network_map.html.")
+    report.write("Файлы сессии: report.txt и traffic_capture.pcapng.")
     report.write("SQLite хранит метаданные пакетов, инвентарь, службы, сессии и доказательные находки отдельно от каталога сессии.")
     report.write("Признаки экспозиции и эвристики требуют проверки; сами по себе они не подтверждают CVE или компрометацию.")
     report.write("Не запускались exploit-модули, payload, подбор паролей, brute force, deauth, инъекции или DoS.")
@@ -1960,7 +1960,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
         report.write("[DEBUG] sudo-ticket получен; фоновое обновление разрешений включено.")
     else:
         report.write("[WARNING] sudo недоступен; привилегированные операции могут завершаться ошибкой: " + sudo_message)
-    report.write("Output contract: report.txt + traffic_capture.pcapng + network_map.html; SQLite archive is stored outside the session folder.")
+    report.write("Output contract: report.txt + traffic_capture.pcapng; SQLite archive is stored outside the session folder.")
 
     try:
         store: Store | None = Store()
@@ -2241,9 +2241,7 @@ def run_field_session(report: Report, output_dir: Path) -> int:
 
     write_summary(report, interface, scopes, hosts, records, pcap)
     try:
-        dashboard_path = report.path.parent / "network_map.html"
-        dashboard_stats = write_dashboard(
-            dashboard_path,
+        overview_stats = render_terminal_overview(
             version=VERSION,
             run_tag=run_tag,
             interface=interface,
@@ -2256,13 +2254,13 @@ def run_field_session(report: Report, output_dir: Path) -> int:
             scan_coverage=report.scan_coverage,
         )
         report.write(
-            f"Offline network dashboard: {dashboard_path} "
-            f"({dashboard_stats['bytes']:,} bytes; "
-            f"{dashboard_stats['hosts']} hosts; {dashboard_stats['flows']} flows)."
+            "Terminal intelligence overview rendered: "
+            f"{overview_stats['hosts']} hosts; "
+            f"{overview_stats['open_services']} open services; "
+            f"{overview_stats['findings']} findings."
         )
-        print(f"\033[92m[DASHBOARD]\033[0m {dashboard_path}", flush=True)
     except Exception as exc:
-        report.write(f"Dashboard generation error: {type(exc).__name__}: {exc}")
+        report.write(f"Terminal overview render error: {type(exc).__name__}: {exc}")
     if store is not None:
         try:
             counts = store.counts()

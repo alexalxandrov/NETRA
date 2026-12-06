@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         if report is not None:
             report.close()
         if run_dir is not None:
-            allowed = {"report.txt", "traffic_capture.pcapng", "network_map.html"}
+            allowed = {"report.txt", "traffic_capture.pcapng"}
             for item in run_dir.iterdir():
                 if item.name in allowed:
                     continue
@@ -123,9 +123,6 @@ def main(argv: list[str] | None = None) -> int:
     capture_path = run_dir / "traffic_capture.pcapng"
     print("\n\033[92mNETRA session completed.\033[0m")
     print(f"Report: {run_dir / 'report.txt'}")
-    dashboard_path = run_dir / "network_map.html"
-    if dashboard_path.exists():
-        print(f"\033[96mDashboard: {dashboard_path}\033[0m")
     if capture_path.exists():
         print(f"PCAPNG: {capture_path} ({capture_path.stat().st_size:,} bytes)")
     else:
