@@ -1052,17 +1052,13 @@ def parse_arp_scan_stdout(stdout: str, scope: str) -> set[str]:
     """Parse arp-scan rows from stdout; diagnostics/stderr are never host evidence."""
     alive: set[str] = set()
     for line in stdout.splitlines():
-        match = re.match(
-            r"^\\s*((?:\\d{1,3}\\.){3}\\d{1,3})\\s+"
-            r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}(?:\\s|$)",
-            line,
-            re.IGNORECASE,
-        )
-        if not match:
+        fields = line.split()
+        if len(fields) < 2 or not re.fullmatch(
+            r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", fields[1], re.IGNORECASE
+        ):
             continue
-        candidate = match.group(1)
         try:
-            address = str(ipaddress.ip_address(candidate))
+            address = str(ipaddress.ip_address(fields[0]))
         except ValueError:
             continue
         if _in_scope(address, scope):
