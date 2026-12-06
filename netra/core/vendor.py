@@ -66,7 +66,7 @@ class OUIResolver:
                 if parts and re.match(r"^(?:[0-9a-f]{2}[:-]){2,5}[0-9a-f]{2}(?:/[0-9]{1,2})?$", parts[0], re.I):
                     prefix = parts[0]
                     vendor = " ".join(parts[1:]).split("#", 1)[0].strip()
-                    self._add(prefix.split("/", 1)[0], vendor)
+                    self._add(prefix, vendor)
                     loaded += 1
                     continue
                 # IEEE oui.txt: AABBCC (hex) Vendor Name
