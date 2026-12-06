@@ -248,6 +248,8 @@ class Report:
     def stream_command(
         self, label: str, command: list[str], timeout: int | None = 300,
         *, interrupt_on_timeout: bool = False,
+        disk_guard_path: Path | None = None,
+        minimum_free_bytes: int = MIN_CAPTURE_FREE_BYTES,
     ) -> int:
         self.write(f"\n[COMMAND] {label}")
         self.write("$ " + shlex.join(redact_tshark_command(command)))
@@ -266,12 +268,16 @@ class Report:
                 start_new_session=True,
                 env=self.child_env,
             )
-            rc, _, _, timed_out = self._pump_process(
+            rc, _, _, timed_out, disk_guard_triggered = self._pump_process(
                 proc, label, timeout,
                 interrupt_on_timeout=interrupt_on_timeout,
                 capture=False,
+                disk_guard_path=disk_guard_path,
+                minimum_free_bytes=minimum_free_bytes,
             )
-            if timed_out:
+            if disk_guard_triggered:
+                error = f"capture stopped to preserve {minimum_free_bytes:,} bytes of free disk space"
+            elif timed_out:
                 error = f"duration/timeout limit reached at {timeout}s; process group stopped"
         except OSError as exc:
             rc, error = 127, f"{type(exc).__name__}: {exc}"
@@ -306,7 +312,7 @@ class Report:
                 start_new_session=True,
                 env=self.child_env,
             )
-            rc, stdout, stderr, timed_out = self._pump_process(
+            rc, stdout, stderr, timed_out, _disk_guard_triggered = self._pump_process(
                 proc, label, timeout,
                 capture=True,
                 hide_machine_stdout=machine_xml,
