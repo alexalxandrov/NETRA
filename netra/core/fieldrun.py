@@ -30,7 +30,7 @@ from .device_analysis import (
     summarize_device_findings,
 )
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 MAX_SCOPE_ADDRESSES = 4096
 MIN_CAPTURE_FREE_BYTES = 1024 ** 3
 PACKAGE_TOOLS: dict[str, tuple[str, ...]] = {
@@ -1010,23 +1010,64 @@ def discover_hosts(report: Report, scopes: list[str], interface: str) -> list[st
                 _privileged(["arp-scan", "--interface", interface, scope, "--retry=2"]),
                 timeout=900,
             )
-            for line in (arp_out + "\n" + arp_err).splitlines():
-                match = re.match(r"\s*((?:\d{1,3}\.){3}\d{1,3})\s+", line)
-                if match and _in_scope(match.group(1), scope):
-                    found.add(match.group(1))
+            for address in parse_arp_scan_stdout(arp_out, scope):
+                found.add(address)
+            if arp_err.strip():
+                report.write(f"arp-scan diagnostics (not used as host evidence): {arp_err.strip()[:1000]}")
         if shutil.which("fping"):
             fp_rc, fp_out, fp_err = report.capture_command(
                 f"fping cross-check — {scope}", ["fping", "-a", "-g", scope], timeout=900,
             )
-            for address in re.findall(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", fp_out + "\n" + fp_err):
-                if _in_scope(address, scope):
-                    found.add(address)
+            # fping STDERR contains diagnostic text such as
+            # "Host Unreachable ... sent to 192.168.0.2". Those destination
+            # addresses are failed probes, not live hosts. Only its -a stdout
+            # (one alive IP per line) is admissible discovery evidence.
+            alive = parse_fping_alive_stdout(fp_out, scope)
+            found.update(alive)
+            if fp_err.strip():
+                report.write(f"fping diagnostics (not used as host evidence): {fp_err.strip()[:1000]}")
         report.write(f"Scope {scope}: nmap exit={rc}; merged live hosts={len(found)}")
     hosts = sorted(found, key=lambda value: int(ipaddress.ip_address(value)))
     report.write(f"DISCOVERED HOSTS: {len(hosts)}")
     for host in hosts:
         report.write(f"HOST {host}")
     return hosts
+
+
+def parse_fping_alive_stdout(stdout: str, scope: str) -> set[str]:
+    """Parse only fping -a's one-live-address-per-line stdout."""
+    alive: set[str] = set()
+    for line in stdout.splitlines():
+        candidate = line.strip()
+        try:
+            address = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        if address.version == 4 and _in_scope(str(address), scope):
+            alive.add(str(address))
+    return alive
+
+
+def parse_arp_scan_stdout(stdout: str, scope: str) -> set[str]:
+    """Parse arp-scan rows from stdout; diagnostics/stderr are never host evidence."""
+    alive: set[str] = set()
+    for line in stdout.splitlines():
+        match = re.match(
+            r"^\\s*((?:\\d{1,3}\\.){3}\\d{1,3})\\s+"
+            r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}(?:\\s|$)",
+            line,
+            re.IGNORECASE,
+        )
+        if not match:
+            continue
+        candidate = match.group(1)
+        try:
+            address = str(ipaddress.ip_address(candidate))
+        except ValueError:
+            continue
+        if _in_scope(address, scope):
+            alive.add(address)
+    return alive
 
 
 def _in_scope(address: str, scope: str) -> bool:
