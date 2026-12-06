@@ -160,3 +160,28 @@ def test_compares_scan_results_with_persistent_inventory_baseline(tmp_path):
     assert delta[0]["title"] == "Изменился fingerprint сетевой службы"
     assert "1.0" in delta[0]["evidence"]
     assert "2.0" in delta[0]["evidence"]
+
+
+def test_baseline_detects_service_no_longer_open(tmp_path):
+    store = Store(str(tmp_path / "netra.sqlite3"))
+    host = {
+        "address": "192.0.2.30",
+        "services": [
+            {"protocol": "tcp", "port": 22, "state": "open",
+             "name": "ssh", "product": "OpenSSH", "version": "9.0"},
+        ],
+    }
+    store.record_nmap_results(
+        "192.0.2.0/24", "baseline", [host], 0, "2026-01-01T00:00:00+00:00"
+    )
+    later = {
+        "address": "192.0.2.30",
+        "services": [
+            {"protocol": "tcp", "port": 22, "state": "closed",
+             "name": "ssh", "product": "OpenSSH", "version": "9.0"},
+        ],
+    }
+    findings = store.compare_inventory([later])
+    assert len(findings) == 1
+    assert findings[0]["title"] == "Служба больше не определяется как открытая"
+    assert findings[0]["subject"] == "192.0.2.30"
