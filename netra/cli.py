@@ -31,7 +31,7 @@ def banner() -> None:
     print(
         "\033[96m\033[1m"
         "\033[92m"
-        "╔══════════════════════════════════════════════════════════════════════╗\\n"
+        "╔══════════════════════════════════════════════════════════════════════╗\n"
         "║  N E T R A  //  NETWORK INTELLIGENCE GRID                           ║\n"
         "║  [ CAPTURE ] [ DPI ] [ ASSET MAP ] [ FULL PORT AUDIT ]               ║\n"
         f"║  CYBER OPERATIONS CONSOLE  ·  v{VERSION:<8}                              ║\n"
