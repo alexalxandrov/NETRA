@@ -32,7 +32,7 @@ def test_streaming_capture_index_persists_packet_dns_and_tls(tmp_path, monkeypat
     store = Store(str(tmp_path / "netra.sqlite3"))
     report = Report(tmp_path / "report.txt")
     report.packet_detail = True
-    rc, summary = index_capture(pcap, store, report, batch_size=1)
+    rc, summary = index_capture(pcap, store, report, batch_size=1, run_tag="test-run")
     report.close()
 
     assert rc == 0
@@ -82,8 +82,9 @@ def test_russian_packet_explanations_continue_without_sqlite(tmp_path, monkeypat
     assert rc == 0
     assert summary["packets"] == 1
     saved = (tmp_path / "report.txt").read_text(encoding="utf-8")
-    assert "КАДР 2" in saved
-    assert "192.0.2.1" in saved
+    details = (tmp_path / "diagnostics.log").read_text(encoding="utf-8")
+    assert "КАДР 2" in details
+    assert "192.0.2.1" in details
 
 
 def test_index_capture_filters_selected_wifi_bssid(tmp_path, monkeypatch):
