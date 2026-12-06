@@ -41,6 +41,7 @@ def index_capture(
     report.section("STREAMING PCAPNG INDEX — SQLITE")
     report.write(f"Indexing metadata from: {pcap.name}")
     report.write(f"TLS key log supplied: {'yes' if tls_keylog else 'no'}")
+    report.write(f"WPA/WPA2 key supplied: {'yes' if wifi_credentials else 'no'}")
     safe_command = redact_tshark_command(command)
     if tls_keylog is not None:
         safe_command = [
@@ -60,6 +61,7 @@ def index_capture(
                 stderr=stderr_file,
                 stdin=subprocess.DEVNULL,
                 bufsize=0,
+                env=getattr(report, "child_env", None),
             )
         except OSError as exc:
             report.write(f"PCAPNG indexing could not start: {type(exc).__name__}: {exc}")
