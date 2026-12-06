@@ -14,13 +14,15 @@ class Store:
         if path is None:
             base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
             base = base / "netra"
-            base.mkdir(parents=True, exist_ok=True)
+            base.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(base, 0o700)
             base = base / "netra.sqlite3"
         else:
             base = Path(path)
             base.parent.mkdir(parents=True, exist_ok=True)
         self.path = str(base)
         self._init()
+        os.chmod(self.path, 0o600)
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
@@ -376,6 +378,20 @@ class Store:
                             f"{current['product']} {current['version']}".strip()
                         ),
                         "recommendation": "Проверить назначение службы, необходимость доступности и правила межсетевого экрана.",
+                    })
+                    continue
+                if previous["state"] != "open":
+                    findings.append({
+                        "category": "inventory",
+                        "subject": address,
+                        "severity": "medium",
+                        "title": "Сетевая служба снова стала доступной",
+                        "confidence": "Высокая: состояние порта изменилось с не-open на open",
+                        "evidence": (
+                            f"{address}:{key[2]}/{key[1]}; "
+                            f"раньше={previous['state']}; сейчас=open"
+                        ),
+                        "recommendation": "Проверить, является ли повторное появление службы ожидаемым и разрешённым.",
                     })
                     continue
                 changed = [
