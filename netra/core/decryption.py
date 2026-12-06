@@ -37,8 +37,13 @@ def tshark_decryption_options(
 
 
 def redact_tshark_command(command: list[str]) -> list[str]:
-    """Redact UAT decryption key preferences before writing command lines to disk."""
-    return [
-        "[REDACTED-WIFI-KEY]" if "uat:80211_keys:" in item else item
-        for item in command
-    ]
+    """Redact secret UAT keys and private TLS key-log paths in audit logs."""
+    redacted = []
+    for item in command:
+        if "uat:80211_keys:" in item:
+            redacted.append("[REDACTED-WIFI-KEY]")
+        elif item.startswith("tls.keylog_file:"):
+            redacted.append("tls.keylog_file:[provided]")
+        else:
+            redacted.append(item)
+    return redacted
