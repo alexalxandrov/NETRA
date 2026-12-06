@@ -40,6 +40,29 @@ BASE_FIELD_COUNT = 15
 LEGACY_FIELD_COUNT = 21
 EXTRA_FIELDS = FIELDS[LEGACY_FIELD_COUNT:]
 
+# Expand beyond the hand-picked summary fields using the local Wireshark registry.
+# Only protocol metadata families are selected; payload blobs and credential-bearing
+# fields are excluded before they can enter SQLite or diagnostics.
+DEEP_FIELD_PREFIXES = (
+    "frame.", "eth.", "vlan.", "ip.", "ipv6.", "tcp.", "udp.", "icmp.",
+    "icmpv6.", "arp.", "dns.", "mdns.", "llmnr.", "nbns.", "tls.", "ssl.",
+    "dtls.", "http.", "http2.", "http3.", "quic.", "wlan.", "radiotap.",
+    "eap.", "eapol.", "dhcp.", "bootp.", "dhcpv6.", "lldp.", "cdp.",
+    "snmp.", "ssdp.", "upnp.", "smb.", "smb2.", "ftp.", "ssh.", "smtp.",
+    "imap.", "pop.", "sip.", "rtsp.", "rtp.", "rtcp.", "mqtt.", "ntp.",
+    "stun.", "ike.", "ipsec.", "esp.", "gre.", "vxlan.", "geneve.",
+    "ospf.", "bgp.", "rip.", "modbus.", "bacnet.", "dnp3.", "iec104.",
+    "opcua.", "coap.", "nfs.", "rpc.", "dcerpc.", "tftp.", "telnet.",
+    "mysql.", "pgsql.", "redis.", "ldap.", "kerberos.", "radius.",
+    "rdp.", "vnc.", "socks.",
+)
+SENSITIVE_FIELD_MARKERS = (
+    "password", "passwd", "credential", "authorization", "cookie",
+    "set_cookie", "token", "secret", "private_key", "session_key",
+    "keylog", "payload", "file_data", "raw_data", "decrypted_data",
+)
+MAX_DEEP_FIELDS = 1500
+
 
 def parse_tshark_interfaces(raw: str) -> list[str]:
     """Parse numbered TShark interfaces, ignoring optional descriptions."""
@@ -147,6 +170,14 @@ def get_supported_tshark_fields(binary: str = "tshark") -> list[str]:
     if not all(field in available for field in mandatory):
         return list(FIELDS)
     selected = [field for field in FIELDS if field in available]
+    selected_set = set(selected)
+    deep_candidates = sorted(
+        field for field in available
+        if field not in selected_set
+        and field.startswith(DEEP_FIELD_PREFIXES)
+        and not any(marker in field.lower() for marker in SENSITIVE_FIELD_MARKERS)
+    )
+    selected.extend(deep_candidates[:MAX_DEEP_FIELDS])
     return selected if len(selected) >= BASE_FIELD_COUNT else list(FIELDS)
 
 
@@ -185,7 +216,12 @@ def parse_tshark_line(
         arp_dst_ip, arp_dst_mac = value("arp.dst.proto_ipv4"), value("arp.dst.hw_mac")
         dns_names = [item for item in value("dns.qry.name").split(",") if item]
         tls_names = [item for item in value("tls.handshake.extensions_server_name").split(",") if item]
-        extra = {name: value(name) for name in EXTRA_FIELDS if name in field_map}
+        core_fields = set(FIELDS[:BASE_FIELD_COUNT])
+        extra = {
+            name: field_value
+            for name, field_value in field_map.items()
+            if name not in core_fields and field_value
+        }
 
         try:
             stamp = datetime.fromtimestamp(float(stamp), timezone.utc).isoformat(timespec="microseconds")
