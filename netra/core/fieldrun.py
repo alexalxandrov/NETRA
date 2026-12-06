@@ -23,7 +23,7 @@ from typing import TextIO
 from .toolbox import TOOL_CATALOG
 from .capture_index import index_capture
 from .database import Store
-from .decryption import redact_tshark_command, tshark_decryption_options
+from .decryption import TsharkDecryptionProfile, redact_tshark_command, tshark_decryption_options
 from .intelligence import findings_from_packet_summary, render_intelligence
 from .device_analysis import (
     choose_analysis_targets, traffic_analysis_commands,
@@ -55,10 +55,16 @@ class Report:
     def __init__(self, path: Path):
         self.path = path
         self.stream: TextIO = path.open("w", encoding="utf-8", errors="replace", buffering=1)
+        self.child_env: dict[str, str] | None = None
+        self.decryption_profile: TsharkDecryptionProfile | None = None
 
     def close(self) -> None:
         self.stream.flush()
         self.stream.close()
+        if self.decryption_profile is not None:
+            self.decryption_profile.close()
+            self.decryption_profile = None
+        self.child_env = None
 
     def write(self, value: str = "") -> None:
         self.stream.write(value)
@@ -235,6 +241,7 @@ class Report:
                 text=False,
                 bufsize=0,
                 start_new_session=True,
+                env=self.child_env,
             )
             rc, _, _, timed_out = self._pump_process(
                 proc, label, timeout,
@@ -274,6 +281,7 @@ class Report:
                 text=False,
                 bufsize=0,
                 start_new_session=True,
+                env=self.child_env,
             )
             rc, stdout, stderr, timed_out = self._pump_process(
                 proc, label, timeout,
@@ -1368,6 +1376,10 @@ def run_field_session(report: Report, output_dir: Path) -> int:
     scopes = select_scopes(report, detected_scopes)
     tls_keylog = prompt_tls_keylog(report)
     wifi_credentials = prompt_wifi_credentials(report, monitor)
+    if wifi_credentials is not None:
+        profile = TsharkDecryptionProfile(wifi_credentials).start()
+        report.decryption_profile = profile
+        report.child_env = profile.env
 
     report.write("SESSION CONFIGURATION")
     report.write(f"Интерфейс: {interface}")
