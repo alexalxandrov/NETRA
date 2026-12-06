@@ -50,7 +50,7 @@ def test_russian_packet_explanations_continue_without_sqlite(tmp_path, monkeypat
         "", "", "eth:ip:udp:dns", "96", "Standard query", "", "", "53000", "53",
         "", "", "", "", "example.org", "",
     ]
-    line = ("\\t".join(values) + "\\n").encode()
+    line = ("\t".join(values) + "\n").encode()
 
     class FakeProcess:
         def __init__(self):
