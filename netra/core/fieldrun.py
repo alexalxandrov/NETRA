@@ -1089,7 +1089,7 @@ def analyze_capture(
     ):
         results["Verbose packet dissection"] = report.stream_command(
             "Подробная структурная расшифровка первых 3000 кадров",
-            [*tshark_base, "-r", str(pcap), "-c", "3000", "-V"],
+            [*tshark_base, "-r", str(pcap), *wifi_filter, "-c", "3000", "-V"],
             timeout=1800, disk_guard_path=pcap.parent, terminal_output=False,
         )
     else:
@@ -1853,10 +1853,11 @@ def prompt_wifi_credentials(
     if selected_network.get("is_open"):
         report.write("Selected AP is open; WPA/WPA2 key is not required.")
         return None
-    if "WPA" not in security or not ssid:
+    if "WPA" not in security or "PSK" not in security or "SAE" in security or "EAP" in security or not ssid:
         report.write(
-            f"Selected AP security={security or 'unknown'}; automatic decryption key input "
-            "is supported only for a named WPA/WPA2-Personal network."
+            f"Selected AP security={security or 'unknown'}; automatic offline key input "
+            "supports only named WPA/WPA2-Personal PSK networks. WPA3-SAE and 802.1X/EAP "
+            "are not treated as PSK networks."
         )
         return None
     report.section("OPTIONAL WPA/WPA2 DECRYPTION")
