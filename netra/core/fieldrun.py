@@ -1066,7 +1066,7 @@ def parse_targets_sniffer_xml(xml_text: str, scopes: list[str]) -> tuple[set[str
         if script.get("id") != "targets-sniffer":
             continue
         output = script.get("output", "")
-        for candidate in re.findall(r"(?<![0-9.])(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?![0-9.])", output):
+        for candidate in re.findall(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])", output):
             try:
                 address = str(ipaddress.ip_address(candidate))
             except ValueError:
