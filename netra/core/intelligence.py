@@ -73,6 +73,64 @@ def analyze_packets(rows: list[dict]) -> dict:
     }
 
 
+class PacketAccumulator:
+    """Bounded-memory traffic counters for very large captures."""
+    def __init__(self):
+        self.protocols = Counter()
+        self.classes = Counter()
+        self.hosts = Counter()
+        self.ports_by_source = defaultdict(set)
+        self.dns_queries = Counter()
+        self.tls_names = Counter()
+        self.warnings = []
+        self.packet_count = 0
+        self.byte_count = 0
+
+    def add(self, row: dict):
+        self.packet_count += 1
+        self.byte_count += max(0, int(row.get("length") or 0))
+        protocol = str(row.get("protocol") or "UNKNOWN").lower()
+        bucket = classify_packet(row)
+        self.protocols[protocol] += 1
+        self.classes[bucket] += 1
+        src, dst = row.get("src", ""), row.get("dst", "")
+        for address in (src, dst):
+            try:
+                ipaddress.ip_address(address)
+                self.hosts[address] += 1
+            except ValueError:
+                pass
+        if src and row.get("dst_port") is not None:
+            self.ports_by_source[src].add(int(row["dst_port"]))
+        for name in row.get("dns_names", []):
+            if name:
+                self.dns_queries[str(name).lower()] += 1
+        for name in row.get("tls_names", []):
+            if name:
+                self.tls_names[str(name).lower()] += 1
+        if bucket in {"critical", "warning", "plaintext"} and len(self.warnings) < 500:
+            self.warnings.append({
+                "category": bucket, "src": src, "dst": dst,
+                "protocol": protocol, "info": str(row.get("info") or "")[:300],
+            })
+
+    def summary(self) -> dict:
+        return {
+            "packets": self.packet_count,
+            "bytes": self.byte_count,
+            "protocols": self.protocols.most_common(30),
+            "classes": self.classes.most_common(),
+            "hosts": self.hosts.most_common(100),
+            "dns_queries": self.dns_queries.most_common(100),
+            "tls_names": self.tls_names.most_common(100),
+            "warnings": list(self.warnings),
+            "port_sweep_hypotheses": [
+                {"source": src, "distinct_destination_ports": len(ports)}
+                for src, ports in self.ports_by_source.items() if len(ports) >= 20
+            ],
+        }
+
+
 def findings_from_packet_summary(summary: dict) -> list[dict[str, str]]:
     findings = []
     classes = dict(summary.get("classes", []))
