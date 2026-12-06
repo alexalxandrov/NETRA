@@ -330,6 +330,7 @@ class Store:
             if address not in known_devices:
                 findings.append({
                     "category": "inventory",
+                    "subject": address,
                     "severity": "info",
                     "title": "Обнаружено новое сетевое устройство",
                     "confidence": "Высокая: IP отсутствовал в локальной истории NETRA",
