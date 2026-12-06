@@ -353,6 +353,7 @@ class Store:
                     if previous is not None and previous["state"] == "open":
                         findings.append({
                             "category": "inventory",
+                            "subject": address,
                             "severity": "info",
                             "title": "Служба больше не определяется как открытая",
                             "confidence": "Средняя: результат зависит от охвата, фильтрации и доступности узла во время сканирования",
